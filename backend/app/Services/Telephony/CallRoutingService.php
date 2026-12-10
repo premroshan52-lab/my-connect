@@ -1,0 +1,349 @@
+<?php
+
+namespace App\Services\Telephony;
+
+use App\Enums\CallStatus;
+use App\Enums\VirtualNumberPurpose;
+use App\Events\CallConnected;
+use App\Events\CallEnded;
+use App\Events\CallFailed;
+use App\Events\CallIncoming;
+use App\Events\CallRinging;
+use App\Events\CallTransferred;
+use App\Events\DashboardMetricsUpdated;
+use App\Events\EmployeeStatusUpdated;
+use App\Models\Call;
+use App\Models\Customer;
+use App\Models\EmployeeStatus;
+use App\Models\Extension;
+use App\Models\Lead;
+use App\Models\TelephonyAccount;
+use App\Models\User;
+use App\Models\VirtualNumber;
+use App\Services\Audit\AuditService;
+use App\Support\PhoneNormalizer;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
+use RuntimeException;
+
+class CallRoutingService
+{
+    public function __construct(
+        private readonly TelephonyManager $telephony,
+        private readonly CallRecordingService $recordings,
+        private readonly AuditService $audit,
+    ) {}
+
+    public function initiateOutbound(User $agent, array $data): Call
+    {
+        $lock = Cache::lock("call:initiate:user:{$agent->id}", 8);
+        if (! $lock->get()) {
+            throw ValidationException::withMessages(['call' => ['Call initiation is already in progress.']]);
+        }
+
+        try {
+            $hasActiveCall = Call::where('user_id', $agent->id)
+                ->whereIn('status', [
+                    CallStatus::Initiated->value,
+                    CallStatus::Connecting->value,
+                    CallStatus::Ringing->value,
+                    CallStatus::Connected->value,
+                    CallStatus::OnHold->value,
+                ])
+                ->exists();
+
+            if ($hasActiveCall) {
+                throw ValidationException::withMessages(['call' => ['You already have an active call in progress.']]);
+            }
+
+            $extension = $agent->extension;
+            if (! $extension || $extension->status !== 'active') {
+                throw ValidationException::withMessages(['extension' => ['Agent does not have an active SIP extension.']]);
+            }
+
+            $lead = ! empty($data['lead_id'])
+                ? Lead::forActor($agent)->with('customer')->findOrFail((int) $data['lead_id'])
+                : null;
+
+            $customer = $lead?->customer;
+            if (! $customer && ! empty($data['customer_id'])) {
+                $customer = Customer::forActor($agent)->findOrFail((int) $data['customer_id']);
+            }
+
+            if ($customer && ($customer->do_not_call || $customer->consent_status === 'revoked')) {
+                throw ValidationException::withMessages(['customer' => ['Customer is marked Do-Not-Call or has revoked consent.']]);
+            }
+
+            $toNumber = PhoneNormalizer::normalize($data['to_number'] ?? $customer?->phone ?? '');
+            if ($toNumber === '') {
+                throw ValidationException::withMessages(['to_number' => ['A valid destination phone number is required.']]);
+            }
+
+            $account = TelephonyAccount::where('organization_id', $agent->organization_id)->firstOrFail();
+            $outgoingDid = VirtualNumber::where('organization_id', $agent->organization_id)
+                ->where('purpose', VirtualNumberPurpose::Outgoing->value)
+                ->firstOrFail();
+
+            $provider = $this->telephony->resolve($account);
+
+            return DB::transaction(function () use ($agent, $lead, $customer, $extension, $outgoingDid, $account, $provider, $toNumber) {
+                $call = Call::create([
+                    'organization_id' => $agent->organization_id,
+                    'branch_id' => $agent->branch_id,
+                    'user_id' => $agent->id,
+                    'customer_id' => $customer?->id,
+                    'lead_id' => $lead?->id,
+                    'extension_id' => $extension->id,
+                    'virtual_number_id' => $outgoingDid->id,
+                    'direction' => 'outbound',
+                    'from_number' => $outgoingDid->phone_number,
+                    'to_number' => $toNumber,
+                    'status' => CallStatus::Initiated->value,
+                    'started_at' => now(),
+                    'recording_status' => 'pending',
+                    'is_simulated' => $provider->isSimulated(),
+                ]);
+
+                $result = $provider->initiateCall($account, $call, $outgoingDid->phone_number, $toNumber);
+
+                $call->update([
+                    'provider_call_id' => $result['provider_call_id'],
+                    'status' => $result['status'],
+                    'is_simulated' => $result['is_simulated'],
+                ]);
+
+                EmployeeStatus::updateOrCreate(
+                    ['user_id' => $agent->id],
+                    [
+                        'organization_id' => $agent->organization_id,
+                        'branch_id' => $agent->branch_id,
+                        'status' => 'on_call',
+                        'current_call_id' => $call->id,
+                    ]
+                );
+
+                $this->audit->log($agent, 'call.initiated', $call, ['simulated' => $call->is_simulated]);
+
+                DB::afterCommit(function () use ($call, $agent) {
+                    event(new CallRinging($call->fresh(['customer', 'extension', 'user'])));
+                    event(new EmployeeStatusUpdated($agent->organization_id, $agent->branch_id, $agent->id, 'on_call', $call->id));
+                });
+
+                return $call->fresh(['customer', 'lead', 'extension', 'user', 'disposition']);
+            });
+        } finally {
+            $lock->release();
+        }
+    }
+
+    public function simulateIncoming(User $targetAgent, ?Lead $lead = null): Call
+    {
+        $account = TelephonyAccount::where('organization_id', $targetAgent->organization_id)->firstOrFail();
+        $incomingDid = VirtualNumber::where('organization_id', $targetAgent->organization_id)
+            ->where('purpose', VirtualNumberPurpose::Incoming->value)
+            ->firstOrFail();
+
+        if (! $lead) {
+            $lead = Lead::forActor($targetAgent)->with('customer')->first();
+        }
+
+        $customer = $lead?->customer;
+        $fromNumber = $customer?->phone ?? '+91-98000-09999';
+
+        $call = Call::create([
+            'organization_id' => $targetAgent->organization_id,
+            'branch_id' => $targetAgent->branch_id,
+            'user_id' => $targetAgent->id,
+            'customer_id' => $customer?->id,
+            'lead_id' => $lead?->id,
+            'extension_id' => $targetAgent->extension?->id,
+            'virtual_number_id' => $incomingDid->id,
+            'provider_call_id' => 'MOCK-IN-' . strtoupper(Str::random(8)),
+            'direction' => 'inbound',
+            'from_number' => $fromNumber,
+            'to_number' => $incomingDid->phone_number,
+            'status' => CallStatus::Ringing->value,
+            'started_at' => now(),
+            'recording_status' => 'pending',
+            'is_simulated' => true,
+        ]);
+
+        event(new CallIncoming($call->load(['customer', 'extension'])));
+
+        return $call->load(['customer', 'lead', 'extension', 'user']);
+    }
+
+    public function routeIncomingCall(int $organizationId, string $fromNumber, string $toDid, string $providerCallId, bool $isSimulated = false): Call
+    {
+        $incomingDid = VirtualNumber::where('organization_id', $organizationId)
+            ->where('purpose', VirtualNumberPurpose::Incoming->value)
+            ->firstOrFail();
+
+        $normalized = PhoneNormalizer::normalize($fromNumber);
+        $customer = Customer::where('organization_id', $organizationId)
+            ->where('phone', $normalized)
+            ->first();
+
+        $lead = $customer?->leads()->latest()->first();
+
+        // Routing fallback: Assigned employee -> Available branch agent -> Available org agent
+        $agent = null;
+        if ($customer?->assigned_user_id) {
+            $candidate = User::with('presenceStatus', 'extension')->find($customer->assigned_user_id);
+            if ($candidate && $candidate->status === 'active') {
+                $agent = $candidate;
+            }
+        }
+
+        if (! $agent && $customer?->branch_id) {
+            $agent = User::where('organization_id', $organizationId)
+                ->where('branch_id', $customer->branch_id)
+                ->whereHas('presenceStatus', fn ($q) => $q->where('status', 'online'))
+                ->with('extension')
+                ->first();
+        }
+
+        if (! $agent) {
+            $agent = User::where('organization_id', $organizationId)
+                ->whereHas('presenceStatus', fn ($q) => $q->where('status', 'online'))
+                ->with('extension')
+                ->first();
+        }
+
+        $branchId = $agent?->branch_id ?? $customer?->branch_id ?? $incomingDid->organization->branches()->value('id');
+
+        $call = Call::create([
+            'organization_id' => $organizationId,
+            'branch_id' => $branchId,
+            'user_id' => $agent?->id,
+            'customer_id' => $customer?->id,
+            'lead_id' => $lead?->id,
+            'extension_id' => $agent?->extension?->id,
+            'virtual_number_id' => $incomingDid->id,
+            'provider_call_id' => $providerCallId,
+            'direction' => 'inbound',
+            'from_number' => $normalized ?: $fromNumber,
+            'to_number' => $toDid,
+            'status' => CallStatus::Ringing->value,
+            'started_at' => now(),
+            'is_simulated' => $isSimulated,
+        ]);
+
+        event(new CallIncoming($call->load(['customer', 'extension'])));
+
+        return $call;
+    }
+
+    public function transitionCall(User $actor, Call $call, CallStatus $next, array $extra = []): Call
+    {
+        if (! $call->is_simulated && in_array($next, [CallStatus::Completed, CallStatus::Connected], true)) {
+            throw RuntimeException('Real provider call status is authoritative via provider webhooks.');
+        }
+
+        $current = CallStatus::from($call->status);
+        if (! $current->canTransitionTo($next)) {
+            throw ValidationException::withMessages([
+                'status' => ["Invalid call state transition from {$current->value} to {$next->value}."],
+            ]);
+        }
+
+        $account = TelephonyAccount::where('organization_id', $call->organization_id)->first();
+        $provider = $this->telephony->resolve($account);
+
+        if ($account && $provider->supportsMidCallControls()) {
+            match ($next) {
+                CallStatus::OnHold => $provider->holdCall($account, $call),
+                CallStatus::Connected => $current === CallStatus::OnHold ? $provider->resumeCall($account, $call) : true,
+                CallStatus::Completed, CallStatus::Cancelled => $provider->endCall($account, $call),
+                default => true,
+            };
+        }
+
+        return DB::transaction(function () use ($actor, $call, $next, $extra) {
+            $updates = ['status' => $next->value];
+
+            if ($next === CallStatus::Connected && ! $call->answered_at) {
+                $updates['answered_at'] = now();
+            }
+
+            if ($next->isTerminal()) {
+                $endedAt = now();
+                $updates['ended_at'] = $endedAt;
+                $updates['duration_seconds'] = $call->answered_at
+                    ? max(1, (int) $call->answered_at->diffInSeconds($endedAt))
+                    : 0;
+                $updates['failure_reason'] = $extra['failure_reason'] ?? $call->failure_reason;
+            }
+
+            $call->update($updates);
+
+            if ($next === CallStatus::Connected && $call->user_id) {
+                EmployeeStatus::updateOrCreate(
+                    ['user_id' => $call->user_id],
+                    [
+                        'organization_id' => $call->organization_id,
+                        'branch_id' => $call->branch_id,
+                        'status' => 'on_call',
+                        'current_call_id' => $call->id,
+                    ]
+                );
+            }
+
+            if ($next->isTerminal()) {
+                if ($call->user_id) {
+                    EmployeeStatus::where('user_id', $call->user_id)->update([
+                        'status' => 'online',
+                        'current_call_id' => null,
+                    ]);
+                }
+
+                if ($next === CallStatus::Completed && $call->duration_seconds > 0) {
+                    $this->recordings->createMockRecordingForCall($call);
+                }
+            }
+
+            DB::afterCommit(function () use ($call, $next, $actor) {
+                $fresh = $call->fresh(['customer', 'extension', 'user', 'disposition']);
+                match ($next) {
+                    CallStatus::Connected => event(new CallConnected($fresh)),
+                    CallStatus::Completed, CallStatus::Missed, CallStatus::Cancelled => event(new CallEnded($fresh)),
+                    CallStatus::Failed => event(new CallFailed($fresh)),
+                    default => null,
+                };
+                if ($next->isTerminal()) {
+                    event(new EmployeeStatusUpdated($actor->organization_id, $actor->branch_id, $actor->id, 'online', null));
+                    event(new DashboardMetricsUpdated($call->organization_id, $call->branch_id));
+                }
+            });
+
+            return $call->fresh(['customer', 'lead', 'extension', 'user', 'disposition']);
+        });
+    }
+
+    public function transferCall(User $actor, Call $call, string $targetExtensionNumber): Call
+    {
+        $targetExt = Extension::where('organization_id', $call->organization_id)
+            ->where('extension_number', $targetExtensionNumber)
+            ->where('status', 'active')
+            ->with('user')
+            ->firstOrFail();
+
+        $account = TelephonyAccount::where('organization_id', $call->organization_id)->first();
+        if ($account) {
+            $this->telephony->resolve($account)->transferCall($account, $call, $targetExtensionNumber);
+        }
+
+        $call->update([
+            'user_id' => $targetExt->user_id,
+            'extension_id' => $targetExt->id,
+            'branch_id' => $targetExt->user->branch_id ?? $call->branch_id,
+        ]);
+
+        $this->audit->log($actor, 'call.transferred', $call, ['target_extension' => $targetExtensionNumber]);
+        event(new CallTransferred($call->fresh(['customer', 'extension', 'user'])));
+
+        return $call->fresh(['customer', 'lead', 'extension', 'user', 'disposition']);
+    }
+}
