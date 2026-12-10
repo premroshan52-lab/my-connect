@@ -20,27 +20,23 @@ interface ConnectionAuraProps {
 
 const STATE_META: Record<
   ConnectionState,
-  { label: string; color: string; ringColor: string }
+  { label: string; color: string }
 > = {
   active_call: {
-    label: 'Active Call',
+    label: 'Active call',
     color: 'var(--aura-mint)',
-    ringColor: 'rgba(22, 184, 166, 0.35)',
   },
   connected: {
     label: 'Connected',
     color: 'var(--primary)',
-    ringColor: 'rgba(101, 88, 232, 0.28)',
   },
   waiting: {
     label: 'Waiting',
     color: 'var(--aura-amber)',
-    ringColor: 'rgba(245, 184, 91, 0.3)',
   },
   disconnected: {
     label: 'Disconnected',
     color: 'var(--aura-coral)',
-    ringColor: 'rgba(239, 119, 125, 0.3)',
   },
 }
 
@@ -50,7 +46,7 @@ export function ConnectionAura({
   telephony,
   selectedBranchId,
   onSelectBranch,
-  isDemoMode = true,
+  isDemoMode = false,
   surfaceTone = 'default',
   compact = false,
   className,
@@ -79,19 +75,18 @@ export function ConnectionAura({
   const height = compact ? 310 : 380
   const cx = width / 2
   const cy = height / 2
-  const baseRadius = compact ? 105 : 132
+  const baseRadius = compact ? 102 : 128
 
   const activeFocusId = hoveredBranchId ?? selectedBranchId ?? branches[0]?.id ?? null
 
   const nodes = useMemo(() => {
+    const count = Math.max(1, branches.length)
     return branches.map((branch, idx) => {
-      const angleRad =
-        ((branch.coordinates?.angleDeg ?? idx * (360 / Math.max(1, branches.length)) - 90) *
-          Math.PI) /
-        180
-      const dist = baseRadius * (branch.coordinates?.distanceRatio ?? 1)
-      const x = cx + Math.cos(angleRad) * dist * 1.18
-      const y = cy + Math.sin(angleRad) * dist * 0.88
+      // Even collision-free angular distribution around center
+      const angleDeg = -90 + (360 / count) * idx
+      const angleRad = (angleDeg * Math.PI) / 180
+      const x = cx + Math.cos(angleRad) * baseRadius * 1.24
+      const y = cy + Math.sin(angleRad) * baseRadius * 0.84
       const branchEmployees = employees.filter((e) => e.branchId === branch.id)
       const activeCalls = branchEmployees.filter((e) => e.status === 'on_call').length
       const onlineCount = branchEmployees.filter(
@@ -107,17 +102,17 @@ export function ConnectionAura({
               ? 'connected'
               : 'waiting'
 
-      // Curved quadratic path control point for subtle organic geometry
       const midX = (cx + x) / 2
       const midY = (cy + y) / 2
-      const perpX = -(y - cy) * 0.12
-      const perpY = (x - cx) * 0.12
+      const perpX = -(y - cy) * 0.1
+      const perpY = (x - cx) * 0.1
       const pathD = `M ${cx} ${cy} Q ${midX + perpX} ${midY + perpY} ${x} ${y}`
 
       return {
         branch,
         x,
         y,
+        angleRad,
         pathD,
         derivedState,
         branchEmployees,
@@ -141,34 +136,33 @@ export function ConnectionAura({
         className,
       )}
     >
-      {/* Header Bar */}
+      {/* Header */}
       <div
         className={cn(
-          'flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3',
+          'flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3.5',
           isDarkOps ? 'border-[var(--ops-border)]' : 'border-border',
         )}
       >
         <div className="flex items-center gap-2.5">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent-surface text-accent-foreground">
-            <Radio className="h-3.5 w-3.5" />
+          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-accent-surface text-accent-foreground">
+            <Radio className="h-4 w-4" />
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h3 className="font-display text-sm font-semibold">Connection Aura Topology</h3>
+              <h3 className="text-[16px] font-semibold leading-tight">Connection topology</h3>
               {isDemoMode && (
-                <span className="rounded-full border border-border/70 bg-surface-muted/80 px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                  Simulated Live Telemetry
+                <span className="rounded-full border border-border/70 bg-surface-muted/80 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                  Simulation mode
                 </span>
               )}
             </div>
-            <p className={cn('text-[11px]', isDarkOps ? 'text-[var(--ops-muted)]' : 'text-muted-foreground')}>
-              {telephony.providerName} &middot; {telephony.latencyMs}ms SIP RTT &middot; 2 Virtual DID Slots
+            <p className={cn('text-[12px]', isDarkOps ? 'text-[var(--ops-muted)]' : 'text-muted-foreground')}>
+              {telephony.providerName} &middot; {telephony.statusLabel ?? '2 central virtual lines'}
             </p>
           </div>
         </div>
 
-        {/* Status Legend */}
-        <div className="flex flex-wrap items-center gap-3 text-[11px]">
+        <div className="flex flex-wrap items-center gap-3 text-[12px]">
           {(['active_call', 'connected', 'waiting', 'disconnected'] as ConnectionState[]).map(
             (st) => (
               <span key={st} className="inline-flex items-center gap-1.5">
@@ -186,42 +180,31 @@ export function ConnectionAura({
       </div>
 
       {/* Interactive SVG Topology Canvas */}
-      <div className="relative flex flex-1 items-center justify-center px-2 py-2">
+      <div className="relative flex flex-1 items-center justify-center px-3 py-2">
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          className="h-auto w-full max-w-[600px] select-none"
+          className="h-auto w-full max-w-[580px] select-none"
           role="img"
-          aria-label="MY CONNECT Central PBX and Branch Connectivity Network"
+          aria-label="MY CONNECT Communication Hub and Branch Network"
         >
           <defs>
             <radialGradient id="auraHubGlow" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor="var(--primary)" stopOpacity="0.22" />
+              <stop offset="0%" stopColor="var(--primary)" stopOpacity="0.2" />
               <stop offset="100%" stopColor="var(--primary)" stopOpacity="0" />
             </radialGradient>
           </defs>
 
-          {/* Orbital Guide Rings */}
           <circle cx={cx} cy={cy} r={baseRadius * 1.15} fill="url(#auraHubGlow)" />
           <ellipse
             cx={cx}
             cy={cy}
-            rx={baseRadius * 1.18}
-            ry={baseRadius * 0.88}
+            rx={baseRadius * 1.24}
+            ry={baseRadius * 0.84}
             fill="none"
             stroke={isDarkOps ? 'rgba(255,255,255,0.08)' : 'var(--border)'}
             strokeDasharray="4 6"
           />
-          <ellipse
-            cx={cx}
-            cy={cy}
-            rx={baseRadius * 0.65}
-            ry={baseRadius * 0.48}
-            fill="none"
-            stroke={isDarkOps ? 'rgba(255,255,255,0.05)' : 'var(--border)'}
-            strokeOpacity="0.65"
-          />
 
-          {/* Branch Connections & State-Driven Signal Particles */}
           {nodes.map(({ branch, pathD, derivedState, activeCalls }) => {
             const meta = STATE_META[derivedState]
             const isSelected = selectedNode?.branch.id === branch.id
@@ -230,7 +213,6 @@ export function ConnectionAura({
             return (
               <g key={`edge-${branch.id}`}>
                 <path
-                  id={`aura-path-${branch.id}`}
                   d={pathD}
                   fill="none"
                   stroke={meta.color}
@@ -239,7 +221,6 @@ export function ConnectionAura({
                   strokeDasharray={derivedState === 'disconnected' ? '5 5' : undefined}
                 />
 
-                {/* Outgoing & Incoming Signal Particles strictly for active/connected branches */}
                 {isFlowing && (
                   <>
                     <circle r={activeCalls > 0 ? 3.5 : 2.5} fill={meta.color}>
@@ -267,57 +248,81 @@ export function ConnectionAura({
             )
           })}
 
-          {/* Extension Satellite Nodes around the Selected Branch */}
+          {/* Collision-aware Employee Satellites: placed outward on upper/side arc, never over city label */}
           {selectedNode &&
-            selectedNode.branchEmployees.slice(0, 6).map((emp, idx, arr) => {
-              const stepAngle = ((idx - (arr.length - 1) / 2) * 34 * Math.PI) / 180
-              const baseAngle = Math.atan2(selectedNode.y - cy, selectedNode.x - cx)
-              const extAngle = baseAngle + stepAngle
-              const ex = selectedNode.x + Math.cos(extAngle) * 44
-              const ey = selectedNode.y + Math.sin(extAngle) * 44
-              const empColor =
-                emp.status === 'on_call'
-                  ? 'var(--aura-mint)'
-                  : emp.status === 'online'
-                    ? 'var(--primary)'
-                    : emp.status === 'away'
-                      ? 'var(--aura-amber)'
-                      : 'var(--muted-foreground)'
+            (() => {
+              const total = selectedNode.branchEmployees.length
+              const maxShow = total > 3 ? 2 : total
+              const shown = selectedNode.branchEmployees.slice(0, maxShow)
+              const extra = total - maxShow
+              const outwardAngle = Math.atan2(selectedNode.y - cy, selectedNode.x - cx)
+              // Avoid downward angle (+PI/2) where city label sits
+              const safeBaseAngle =
+                Math.sin(outwardAngle) > 0.45
+                  ? selectedNode.x >= cx
+                    ? 0
+                    : Math.PI
+                  : outwardAngle
 
-              return (
-                <g key={emp.id}>
-                  <line
-                    x1={selectedNode.x}
-                    y1={selectedNode.y}
-                    x2={ex}
-                    y2={ey}
-                    stroke={empColor}
-                    strokeOpacity="0.45"
-                    strokeWidth="1.2"
-                  />
-                  <circle
-                    cx={ex}
-                    cy={ey}
-                    r="9"
-                    fill={isDarkOps ? 'var(--ops-surface-elevated)' : 'var(--surface-elevated)'}
-                    stroke={empColor}
-                    strokeWidth="1.5"
-                  />
-                  <text
-                    x={ex}
-                    y={ey + 3}
-                    textAnchor="middle"
-                    fontSize="7.5"
-                    fontFamily="var(--font-mono)"
-                    fill={isDarkOps ? '#F1F3F8' : 'var(--foreground)'}
-                  >
-                    {emp.extension}
-                  </text>
-                </g>
-              )
-            })}
+              const items = [
+                ...shown.map((emp) => ({
+                  key: emp.id,
+                  label: emp.extension,
+                  color:
+                    emp.status === 'on_call'
+                      ? 'var(--aura-mint)'
+                      : emp.status === 'online'
+                        ? 'var(--primary)'
+                        : emp.status === 'away'
+                          ? 'var(--aura-amber)'
+                          : 'var(--muted-foreground)',
+                })),
+                ...(extra > 0
+                  ? [{ key: 'summary', label: `+${extra}`, color: 'var(--muted-foreground)' }]
+                  : []),
+              ]
 
-          {/* Central PBX Node */}
+              return items.map((item, idx) => {
+                const spread = (idx - (items.length - 1) / 2) * 0.55
+                const angle = safeBaseAngle + spread
+                const ex = selectedNode.x + Math.cos(angle) * 44
+                const ey = selectedNode.y + Math.sin(angle) * 44
+                return (
+                  <g key={item.key}>
+                    <line
+                      x1={selectedNode.x}
+                      y1={selectedNode.y}
+                      x2={ex}
+                      y2={ey}
+                      stroke={item.color}
+                      strokeOpacity="0.45"
+                      strokeWidth="1.2"
+                    />
+                    <circle
+                      cx={ex}
+                      cy={ey}
+                      r="10.5"
+                      fill={isDarkOps ? 'var(--ops-surface-elevated)' : 'var(--surface-elevated)'}
+                      stroke={item.color}
+                      strokeWidth="1.5"
+                    />
+                    <text
+                      x={ex}
+                      y={ey + 3}
+                      textAnchor="middle"
+                      fontSize="8"
+                      fontWeight="600"
+                      fontFamily="var(--font-sans)"
+                      fill={isDarkOps ? '#F1F3F8' : 'var(--foreground)'}
+                    >
+                      {item.label}
+                    </text>
+                  </g>
+                )
+              })
+            })()}
+
+          {/* Central Communication Hub */}
           <g>
             {canAnimate && (
               <circle
@@ -341,31 +346,32 @@ export function ConnectionAura({
             <circle
               cx={cx}
               cy={cy}
-              r="29"
+              r="31"
               fill={isDarkOps ? 'var(--ops-surface-elevated)' : 'var(--surface)'}
               stroke="var(--primary)"
               strokeWidth="2.2"
             />
             <text
               x={cx}
-              y={cy - 3}
+              y={cy - 2}
               textAnchor="middle"
-              fontSize="9.5"
-              fontWeight="700"
-              fontFamily="var(--font-display)"
+              fontSize="8.5"
+              fontWeight="600"
+              fontFamily="var(--font-sans)"
               fill={isDarkOps ? '#F1F3F8' : 'var(--foreground)'}
             >
-              CENTRAL
+              Comm
             </text>
             <text
               x={cx}
               y={cy + 9}
               textAnchor="middle"
-              fontSize="8"
-              fontFamily="var(--font-mono)"
+              fontSize="8.5"
+              fontWeight="600"
+              fontFamily="var(--font-sans)"
               fill="var(--primary)"
             >
-              PBX CORE
+              hub
             </text>
           </g>
 
@@ -378,7 +384,7 @@ export function ConnectionAura({
                 key={branch.id}
                 role="button"
                 tabIndex={0}
-                aria-label={`Select branch ${branch.name}, status ${meta.label}`}
+                aria-label={`View branch ${branch.name}, status ${meta.label}`}
                 onClick={() => onSelectBranch?.(branch)}
                 onMouseEnter={() => setHoveredBranchId(branch.id)}
                 onMouseLeave={() => setHoveredBranchId(null)}
@@ -392,7 +398,7 @@ export function ConnectionAura({
               >
                 {canAnimate && derivedState === 'active_call' && (
                   <circle cx={x} cy={y} r="20" fill="none" stroke={meta.color} strokeWidth="1.4">
-                    <animate attributeName="r" values="18;29" dur="2s" repeatCount="indefinite" />
+                    <animate attributeName="r" values="18;28" dur="2s" repeatCount="indefinite" />
                     <animate
                       attributeName="stroke-opacity"
                       values="0.55;0"
@@ -417,34 +423,43 @@ export function ConnectionAura({
                   textAnchor="middle"
                   fontSize="9.5"
                   fontWeight="700"
-                  fontFamily="var(--font-mono)"
+                  fontFamily="var(--font-sans)"
                   fill={isDarkOps ? '#F1F3F8' : 'var(--foreground)'}
                 >
                   {branch.code}
                 </text>
 
-                {/* Branch Label Pill */}
+                {/* Branch City Label Pill */}
+                <rect
+                  x={x - 38}
+                  y={y + 23}
+                  width="76"
+                  height="16"
+                  rx="8"
+                  fill={isDarkOps ? 'var(--ops-surface)' : 'var(--surface)'}
+                  fillOpacity="0.9"
+                />
                 <text
                   x={x}
-                  y={y + 32}
+                  y={y + 34}
                   textAnchor="middle"
                   fontSize="10"
                   fontWeight="600"
                   fontFamily="var(--font-sans)"
-                  fill={isDarkOps ? '#D4DAE6' : 'var(--foreground)'}
+                  fill={isDarkOps ? '#E2E8F0' : 'var(--foreground)'}
                 >
                   {branch.city}
                 </text>
 
                 {activeCalls > 0 && (
-                  <g transform={`translate(${x + 12}, ${y - 14})`}>
+                  <g transform={`translate(${x + 13}, ${y - 14})`}>
                     <circle r="7.5" fill="var(--aura-mint)" />
                     <text
                       y="2.5"
                       textAnchor="middle"
                       fontSize="8"
                       fontWeight="700"
-                      fontFamily="var(--font-mono)"
+                      fontFamily="var(--font-sans)"
                       fill="#ffffff"
                     >
                       {activeCalls}
@@ -457,7 +472,7 @@ export function ConnectionAura({
         </svg>
       </div>
 
-      {/* Selected Branch Quick Telemetry Footer */}
+      {/* Selected Branch Telemetry Footer */}
       {selectedNode && (
         <motion.div
           key={selectedNode.branch.id}
@@ -465,38 +480,33 @@ export function ConnectionAura({
           animate={{ opacity: 1, y: 0 }}
           transition={springTransition}
           className={cn(
-            'flex flex-wrap items-center justify-between gap-3 border-t px-4 py-2.5 text-xs',
+            'flex flex-wrap items-center justify-between gap-3 border-t px-4 py-2.5 text-[12px]',
             isDarkOps
               ? 'border-[var(--ops-border)] bg-[var(--ops-surface-elevated)]/70'
               : 'border-border bg-surface-muted/45',
           )}
         >
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2">
             <Building2 className="h-3.5 w-3.5 text-primary" />
             <span className="font-semibold">{selectedNode.branch.name}</span>
-            <span className="font-mono text-[11px] text-muted-foreground">
-              Slot #{selectedNode.branch.virtualNumberSlot} (
-              {telephony.virtualSlots[selectedNode.branch.virtualNumberSlot - 1]?.didNumber})
-            </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-4">
             <span className="inline-flex items-center gap-1 tabular-nums">
               <Activity className="h-3.5 w-3.5 text-success" />
-              {selectedNode.onlineCount}/{selectedNode.branch.totalAgents} Online
+              {selectedNode.onlineCount}/{selectedNode.branch.totalAgents} available
             </span>
             <span className="inline-flex items-center gap-1 tabular-nums">
               <PhoneOutgoing className="h-3.5 w-3.5 text-primary" />
-              {selectedNode.activeCalls} Active Calls
+              {selectedNode.activeCalls} active calls
             </span>
             {selectedNode.derivedState === 'disconnected' ? (
               <span className="inline-flex items-center gap-1 text-danger">
-                <WifiOff className="h-3.5 w-3.5" /> Link Offline
+                <WifiOff className="h-3.5 w-3.5" /> Offline
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1 text-success">
-                <PhoneIncoming className="h-3.5 w-3.5" /> {selectedNode.branch.avgResponseSec}s Avg
-                Answer
+              <span className="inline-flex items-center gap-1 text-success tabular-nums">
+                <PhoneIncoming className="h-3.5 w-3.5" /> {selectedNode.branch.avgResponseSec}s average answer time
               </span>
             )}
             {onSelectBranch && (
@@ -505,7 +515,7 @@ export function ConnectionAura({
                 onClick={() => onSelectBranch(selectedNode.branch)}
                 className="font-medium text-primary hover:underline"
               >
-                Inspect Branch &rarr;
+                View branch &rarr;
               </button>
             )}
           </div>

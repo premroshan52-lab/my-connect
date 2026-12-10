@@ -1,0 +1,49 @@
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Frontend dependencies
+node_modules/
+dist/
+build/
+.vite/
+
+# Laravel dependencies
+vendor/
+
+# Laravel storage
+backend/storage/logs/*
+backend/storage/framework/cache/data/*
+backend/storage/framework/sessions/*
+backend/storage/framework/views/*
+backend/storage/app/private/*
+backend/storage/*.key
+
+# Database files
+*.sql
+*.sqlite
+mysql-data/
+redis-data/
+
+# Credentials
+serviceAccountKey.json
+firebase-adminsdk*.json
+*.pem
+*.key
+
+# Logs
+*.log
+
+# IDE
+.vscode/
+.idea/
+
+# Operating system
+.DS_Store
+Thumbs.db
+
+# Testing
+coverage/
+.phpunit.result.cache

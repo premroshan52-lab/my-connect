@@ -100,4 +100,17 @@ class AuthAndSecurityTest extends TestCase
             ])
             ->assertStatus(403);
     }
+
+    public function test_user_presence_update_and_heartbeat(): void
+    {
+        $this->actingAs($this->employeeA)
+            ->putJson('/api/v1/user/presence', ['status' => 'available'])
+            ->assertStatus(200)
+            ->assertJsonPath('data.status', 'online');
+
+        $this->actingAs($this->employeeA)
+            ->postJson('/api/v1/user/presence/heartbeat')
+            ->assertStatus(200)
+            ->assertJsonPath('data.ttl_seconds', 90);
+    }
 }

@@ -50,4 +50,18 @@ export const authService = {
     })
     return data.message
   },
+
+  async updatePresence(status: 'online' | 'available' | 'busy' | 'away' | 'offline') {
+    const { data } = await apiClient.put<ApiEnvelope<{ status: string }>>('/user/presence', {
+      status,
+    })
+    return unwrapData(data)
+  },
+
+  async heartbeatPresence() {
+    const { data } = await apiClient.post<ApiEnvelope<{ status: string; ttl_seconds: number }>>(
+      '/user/presence/heartbeat',
+    )
+    return unwrapData(data)
+  },
 }

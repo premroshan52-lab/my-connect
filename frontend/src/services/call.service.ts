@@ -89,8 +89,23 @@ export const callService = {
     account_reference?: string
     incoming_number: string
     outgoing_number: string
+    recording_retention_days?: number
+    credentials?: Record<string, string>
   }) {
     const { data } = await apiClient.put<ApiEnvelope<unknown>>('/telephony/settings', payload)
+    return unwrapData(data)
+  },
+
+  async verifyTelephony() {
+    const { data } = await apiClient.post<
+      ApiEnvelope<{
+        provider: string
+        reachable: boolean
+        is_simulated: boolean
+        latency_ms: number | null
+        message: string
+      }>
+    >('/telephony/verify')
     return unwrapData(data)
   },
 }

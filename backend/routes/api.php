@@ -60,6 +60,7 @@ Route::prefix('v1')->group(function () {
         Route::get('/user/preferences', [UserPreferenceController::class, 'show']);
         Route::put('/user/preferences', [UserPreferenceController::class, 'update']);
         Route::put('/user/presence', [PresenceController::class, 'update']);
+        Route::post('/user/presence/heartbeat', [PresenceController::class, 'heartbeat']);
         Route::post('/devices/token', [DeviceTokenController::class, 'store']);
         Route::delete('/devices/token/{token}', [DeviceTokenController::class, 'destroy']);
 
@@ -104,9 +105,10 @@ Route::prefix('v1')->group(function () {
         Route::post('/follow-ups/{followUp}/reschedule', [FollowUpController::class, 'reschedule']);
         Route::post('/follow-ups/{followUp}/cancel', [FollowUpController::class, 'cancel']);
 
-        // Telephony Settings (GET for display, PUT Super Admin only)
+        // Telephony Settings (GET for display, PUT & POST verify Super Admin only)
         Route::get('/telephony/settings', [TelephonySettingsController::class, 'show']);
         Route::put('/telephony/settings', [TelephonySettingsController::class, 'update']);
+        Route::post('/telephony/verify', [TelephonySettingsController::class, 'verify']);
 
         // Calls & Softphone Lifecycle
         Route::get('/calls', [CallController::class, 'index']);

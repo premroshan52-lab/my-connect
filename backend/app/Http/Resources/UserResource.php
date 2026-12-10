@@ -22,6 +22,12 @@ class UserResource extends JsonResource
         return [
             'id' => (string) $this->id,
             'organizationId' => (string) $this->organization_id,
+            'organization' => $this->organization ? [
+                'id' => (string) $this->organization->id,
+                'name' => $this->organization->name,
+                'currency' => $this->organization->currency ?? 'INR',
+                'timezone' => $this->organization->timezone ?? 'Asia/Kolkata',
+            ] : null,
             'branchId' => (string) $this->branch_id,
             'departmentId' => $this->department_id ? (string) $this->department_id : null,
             'teamId' => $this->teams->first()?->id ? (string) $this->teams->first()->id : null,
@@ -33,10 +39,10 @@ class UserResource extends JsonResource
             'extension' => $this->extension?->extension_number ?? '000',
             'avatarColor' => $avatarPalette[$role] ?? '#6558E8',
             'title' => match ($role) {
-                'super_admin' => 'Enterprise Operations Administrator',
-                'branch_admin' => 'Branch Operations Director',
-                'team_leader' => 'Team Pod Leader',
-                default => 'Account Specialist',
+                'super_admin' => 'Super Admin',
+                'branch_admin' => 'Branch Admin',
+                'team_leader' => 'Team Leader',
+                default => 'Employee',
             },
             'status' => $this->presenceStatus?->status ?? 'online',
             'accountStatus' => $this->status,

@@ -20,4 +20,29 @@ export const dashboardService = {
     const { data } = await apiClient.get<ApiEnvelope<ActivityLog[]>>('/dashboard/recent-activity')
     return unwrapData(data)
   },
+
+  async branchPerformance(params?: { range?: string; branch_id?: string }): Promise<
+    Array<{
+      branch_id: string
+      name: string
+      code: string
+      leads_count: number
+      converted_count: number
+      conversion_rate: number
+    }>
+  > {
+    const { data } = await apiClient.get<
+      ApiEnvelope<
+        Array<{
+          branch_id: string
+          name: string
+          code: string
+          leads_count: number
+          converted_count: number
+          conversion_rate: number
+        }>
+      >
+    >('/dashboard/branch-performance', { params })
+    return unwrapData(data)
+  },
 }

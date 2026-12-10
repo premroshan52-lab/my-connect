@@ -204,6 +204,7 @@ export function CrmWorkspacePage() {
   const [backendImportPreview, setBackendImportPreview] = useState<ImportPreviewResult | null>(null)
   const [importFileName, setImportFileName] = useState<string | null>(null)
   const { refreshWorkspaceData } = useAppStore()
+  const orgCurrency = currentUser?.organization?.currency ?? 'INR'
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -368,7 +369,7 @@ export function CrmWorkspacePage() {
       accessor: (row) => row.value,
       cell: (row) => (
         <span className="font-mono font-semibold text-foreground tabular-nums">
-          {formatCurrency(row.value)}
+          {formatCurrency(row.value, orgCurrency)}
         </span>
       ),
     },
@@ -395,7 +396,7 @@ export function CrmWorkspacePage() {
           </h1>
           <p className="text-xs text-muted-foreground">
             {filteredLeads.length} leads &middot;{' '}
-            {formatCurrency(filteredLeads.reduce((s, l) => s + l.value, 0))} total pipeline
+            {formatCurrency(filteredLeads.reduce((s, l) => s + l.value, 0), orgCurrency)} total pipeline
           </p>
         </div>
 
@@ -483,7 +484,7 @@ export function CrmWorkspacePage() {
                     >
                       {visibleEmployees.map((emp) => (
                         <option key={emp.id} value={emp.id}>
-                          {emp.name} (Ext {emp.extension})
+                          {emp.name} (Extension {emp.extension})
                         </option>
                       ))}
                     </select>
@@ -535,7 +536,7 @@ export function CrmWorkspacePage() {
                   <p className="text-xs text-muted-foreground">{row.company}</p>
                 </div>
                 <span className="font-mono text-xs font-bold text-foreground">
-                  {formatCurrency(row.value)}
+                  {formatCurrency(row.value, orgCurrency)}
                 </span>
               </div>
               <div className="flex items-center justify-between pt-1">
@@ -597,7 +598,7 @@ export function CrmWorkspacePage() {
         title={selectedLeadForDrawer?.name ?? ''}
         subtitle={
           selectedLeadForDrawer
-            ? `${selectedLeadForDrawer.company} · ${formatCurrency(selectedLeadForDrawer.value)}`
+            ? `${selectedLeadForDrawer.company} · ${formatCurrency(selectedLeadForDrawer.value, orgCurrency)}`
             : ''
         }
         headerActions={

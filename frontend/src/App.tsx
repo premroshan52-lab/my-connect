@@ -70,7 +70,7 @@ function WorkspaceShell() {
       <FloatingNavigation />
 
       {/* Main Content Shell */}
-      <div className="relative z-10 flex min-h-dvh flex-col px-3 pb-24 md:pr-5 md:pb-8 md:pl-[96px]">
+      <div className="relative z-10 flex min-h-dvh flex-col px-3 pb-28 md:pr-5 md:pb-24 md:pl-[96px]">
         <WorkspaceHeader onOpenCommandPalette={() => setCommandOpen(true)} />
 
         <main className="mx-auto mt-4 w-full max-w-[1440px] flex-1">

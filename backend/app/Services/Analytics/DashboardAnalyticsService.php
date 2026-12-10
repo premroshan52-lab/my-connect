@@ -14,7 +14,6 @@ use App\Models\TelephonyAccount;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\DB;
 
 class DashboardAnalyticsService
 {
@@ -39,24 +38,35 @@ class DashboardAnalyticsService
         $range = $filters['range'] ?? '30d';
         $cacheKey = "dashboard:overview:org:{$actor->organization_id}:user:{$actor->id}:branch:{$branchScope}:range:{$range}";
 
-        return Cache::remember($cacheKey, now()->addSeconds(45), function () use ($actor, $filters, $range) {
+        return Cache::remember($cacheKey, now()->addSeconds(30), function () use ($actor, $filters, $range) {
             [$start, $end] = $this->resolveDateRange($range, $filters['from'] ?? null, $filters['to'] ?? null);
+            $periodDays = max(1, (int) $start->diffInDays($end));
+            $prevStart = (clone $start)->subDays($periodDays);
+            $prevEnd = (clone $start)->subSecond();
 
             $leadsQuery = Lead::forActor($actor);
             $callsQuery = Call::forActor($actor)->whereBetween('started_at', [$start, $end]);
+            $prevCallsQuery = Call::forActor($actor)->whereBetween('started_at', [$prevStart, $prevEnd]);
             $followUpsQuery = FollowUp::forActor($actor);
 
             if ($actor->isSuperAdmin() && ! empty($filters['branch_id']) && $filters['branch_id'] !== 'all') {
                 $leadsQuery->where('branch_id', $filters['branch_id']);
                 $callsQuery->where('branch_id', $filters['branch_id']);
+                $prevCallsQuery->where('branch_id', $filters['branch_id']);
                 $followUpsQuery->where('branch_id', $filters['branch_id']);
             }
 
             $totalLeads = (clone $leadsQuery)->count();
+            $assignedLeads = (clone $leadsQuery)->whereNotNull('assigned_user_id')->count();
             $convertedLeads = (clone $leadsQuery)->where('status', LeadStatus::Converted->value)->count();
             $pipelineValue = (float) (clone $leadsQuery)->where('status', '!=', LeadStatus::Lost->value)->sum('estimated_value');
 
             $totalCalls = (clone $callsQuery)->count();
+            $prevTotalCalls = (clone $prevCallsQuery)->count();
+            $callsDeltaPct = $prevTotalCalls > 0
+                ? round((($totalCalls - $prevTotalCalls) / $prevTotalCalls) * 100, 1)
+                : null;
+
             $activeCalls = (clone $callsQuery)->whereIn('status', [
                 CallStatus::Initiated->value,
                 CallStatus::Connecting->value,
@@ -71,6 +81,12 @@ class DashboardAnalyticsService
             $failedCalls = (clone $callsQuery)->where('status', CallStatus::Failed->value)->count();
             $totalDuration = (int) (clone $callsQuery)->sum('duration_seconds');
             $avgDuration = $answeredCalls > 0 ? (int) round($totalDuration / $answeredCalls) : 0;
+
+            $avgAnswerSec = (int) round((float) ((clone $callsQuery)
+                ->whereNotNull('answered_at')
+                ->whereNotNull('started_at')
+                ->selectRaw('AVG(TIMESTAMPDIFF(SECOND, started_at, answered_at)) as avg_ans')
+                ->value('avg_ans') ?? 0));
 
             $pendingFollowUps = (clone $followUpsQuery)->where('status', 'pending')->count();
             $overdueFollowUps = (clone $followUpsQuery)->where('status', 'overdue')->count();
@@ -93,20 +109,26 @@ class DashboardAnalyticsService
             $availableEmployees = $presenceQuery->whereIn('status', ['online', 'on_call'])->count();
 
             return [
+                'currency' => $actor->organization->currency ?? 'INR',
+                'timezone' => $actor->organization->timezone ?? 'Asia/Kolkata',
                 'total_branches' => $branchQuery->count(),
                 'total_employees' => $totalEmployees,
                 'available_employees' => $availableEmployees,
                 'active_calls' => $activeCalls,
                 'total_calls' => $totalCalls,
+                'previous_period_calls' => $prevTotalCalls,
+                'calls_delta_pct' => $callsDeltaPct,
                 'incoming_calls' => $incomingCalls,
                 'outgoing_calls' => $outgoingCalls,
                 'answered_calls' => $answeredCalls,
                 'missed_calls' => $missedCalls,
                 'failed_calls' => $failedCalls,
                 'average_call_duration_seconds' => $avgDuration,
+                'average_answer_time_seconds' => max(0, $avgAnswerSec),
                 'total_call_duration_seconds' => $totalDuration,
                 'active_pipeline_value' => $pipelineValue,
                 'total_leads' => $totalLeads,
+                'assigned_leads' => $assignedLeads,
                 'converted_leads' => $convertedLeads,
                 'lead_conversion_rate' => $totalLeads > 0 ? round(($convertedLeads / $totalLeads) * 100, 1) : 0.0,
                 'pending_follow_ups' => $pendingFollowUps,
@@ -208,9 +230,9 @@ class DashboardAnalyticsService
             ->count();
 
         return [
-            'telephony_provider' => $account?->provider ?? 'mock',
-            'telephony_status' => $account?->status ?? 'active',
-            'is_simulated' => ($account?->provider ?? 'mock') === 'mock',
+            'telephony_provider' => $account?->provider,
+            'telephony_status' => $account?->status ?? 'unconfigured',
+            'is_simulated' => ($account?->provider ?? '') === 'mock',
             'active_calls_count' => $activeCalls,
             'virtual_numbers' => $account?->virtualNumbers->map(fn ($vn) => [
                 'id' => (string) $vn->id,

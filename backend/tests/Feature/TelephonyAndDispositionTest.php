@@ -96,4 +96,31 @@ class TelephonyAndDispositionTest extends TestCase
             ])
             ->assertStatus(200);
     }
+
+    public function test_telephony_verify_requires_super_admin_and_rejects_mock_in_production(): void
+    {
+        $this->actingAs($this->employeeA)
+            ->postJson('/api/v1/telephony/verify')
+            ->assertStatus(403);
+
+        $this->actingAs($this->superAdmin)
+            ->postJson('/api/v1/telephony/verify')
+            ->assertStatus(200)
+            ->assertJsonStructure(['data' => ['provider', 'reachable', 'is_simulated', 'latency_ms', 'message']]);
+
+        // Simulate production environment guard against mock provider
+        $originalEnv = app()->environment();
+        app()->detectEnvironment(fn () => 'production');
+        try {
+            $this->actingAs($this->superAdmin)
+                ->putJson('/api/v1/telephony/settings', [
+                    'provider' => 'mock',
+                    'incoming_number' => '+918045680001',
+                    'outgoing_number' => '+918045680002',
+                ])
+                ->assertStatus(422);
+        } finally {
+            app()->detectEnvironment(fn () => $originalEnv);
+        }
+    }
 }

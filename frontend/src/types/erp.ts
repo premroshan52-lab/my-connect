@@ -49,6 +49,12 @@ export type RouteId =
 export interface UserAccount {
   id: string
   organizationId?: string
+  organization?: {
+    id: string
+    name: string
+    currency: string
+    timezone: string
+  } | null
   name: string
   email: string
   role: UserRole
@@ -181,7 +187,14 @@ export interface VirtualNumberSlot {
   maxChannels: number
 }
 
+export type TelephonyServiceStatus =
+  | 'calling_available'
+  | 'calling_unavailable'
+  | 'configuration_required'
+  | 'simulation_mode'
+
 export interface TelephonyProviderConfig {
+  provider?: 'mock' | 'exotel' | 'plivo' | null
   providerName: string
   sipDomain: string
   region: string
@@ -189,7 +202,14 @@ export interface TelephonyProviderConfig {
   recordingEncryption: 'AES-256-GCM'
   failoverEnabled: boolean
   healthStatus: 'healthy' | 'degraded'
-  latencyMs: number
+  serviceStatus?: TelephonyServiceStatus
+  statusLabel?: string
+  supportsMidCallControls?: boolean
+  hasCredentials?: boolean
+  isSimulated?: boolean
+  recordingRetentionDays?: number
+  webhookUrls?: { exotel: string; plivo: string } | null
+  latencyMs: number | null
   lastSyncedAt: string
   virtualSlots: [VirtualNumberSlot, VirtualNumberSlot]
 }

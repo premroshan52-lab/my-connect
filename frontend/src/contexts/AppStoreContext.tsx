@@ -123,7 +123,16 @@ interface AppStoreContextValue extends AppStoreState {
   addBranch: (branch: Omit<Branch, 'id' | 'activeAgents' | 'monthlyConverted' | 'coordinates'>) => Promise<void>
   addEmployee: (emp: Omit<Employee, 'id' | 'callsToday' | 'conversionsMonth' | 'avgHandleSec'> & { password?: string }) => Promise<void>
   addTeam: (team: Omit<Team, 'id' | 'currentConversions'>) => Promise<void>
-  updateTelephonyConfig: (config: TelephonyProviderConfig) => boolean
+  updatePresence: (status: 'online' | 'available' | 'busy' | 'away' | 'offline') => Promise<void>
+  updateTelephonyConfig: (
+    config: TelephonyProviderConfig,
+    options?: {
+      provider?: 'mock' | 'exotel' | 'plivo'
+      accountReference?: string
+      credentials?: Record<string, string>
+      recordingRetentionDays?: number
+    },
+  ) => Promise<boolean> | boolean
   updateRolePermission: (
     role: UserRole,
     key: keyof Omit<RolePermissionSet, 'role' | 'label' | 'description'>,
@@ -149,7 +158,21 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const [leads, setLeads] = useState<Lead[]>(isBackendConfigured ? [] : INITIAL_LEADS)
   const [calls, setCalls] = useState<CallRecord[]>(isBackendConfigured ? [] : INITIAL_CALL_RECORDS)
   const [followUps, setFollowUps] = useState<FollowUp[]>(isBackendConfigured ? [] : INITIAL_FOLLOW_UPS)
-  const [telephony, setTelephony] = useState<TelephonyProviderConfig>(INITIAL_TELEPHONY_CONFIG)
+  const [telephony, setTelephony] = useState<TelephonyProviderConfig>(() =>
+    isBackendConfigured
+      ? {
+          ...INITIAL_TELEPHONY_CONFIG,
+          provider: null,
+          providerName: 'Unconfigured',
+          serviceStatus: 'configuration_required',
+          statusLabel: 'Configuration required',
+          supportsMidCallControls: false,
+          hasCredentials: false,
+          isSimulated: false,
+          latencyMs: null,
+        }
+      : INITIAL_TELEPHONY_CONFIG,
+  )
   const [notifications, setNotifications] = useState<AppNotification[]>(
     isBackendConfigured ? [] : INITIAL_NOTIFICATIONS,
   )
@@ -164,7 +187,10 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const [pendingDispositionCall, setPendingDispositionCall] = useState<ActiveCallSession | null>(null)
   const [selectedLeadForDrawer, setSelectedLeadForDrawer] = useState<Lead | null>(null)
 
-  const isDemoMode = !isBackendConfigured || telephony.providerName.toLowerCase().includes('mock')
+  const isDemoMode =
+    !isBackendConfigured ||
+    telephony.serviceStatus === 'simulation_mode' ||
+    telephony.isSimulated === true
 
   const applyAuthenticatedUser = useCallback(
     (user: AuthUserPayload) => {
@@ -266,6 +292,18 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     }, 0)
     return () => window.clearTimeout(t)
   }, [currentUserId, refreshWorkspaceData])
+
+  // Presence heartbeat every 45s (Redis TTL is 90s)
+  useEffect(() => {
+    if (!isBackendConfigured || !currentUserId) return
+    void authService.heartbeatPresence().catch(() => {})
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void authService.heartbeatPresence().catch(() => {})
+      }
+    }, 45_000)
+    return () => window.clearInterval(interval)
+  }, [currentUserId])
 
   // Subscribe to Laravel Reverb private WebSocket channels
   useEffect(() => {
@@ -913,8 +951,36 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     [refreshWorkspaceData],
   )
 
+  const updatePresence = useCallback(
+    async (status: 'online' | 'available' | 'busy' | 'away' | 'offline') => {
+      if (!currentUser) return
+      const normalized = status === 'available' ? 'online' : status
+      if (isBackendConfigured) {
+        await authService.updatePresence(status)
+      }
+      setCurrentUser((prev) => (prev ? { ...prev, status: normalized === 'busy' ? 'on_call' : normalized } : prev))
+      setEmployees((prev) =>
+        prev.map((emp) =>
+          emp.id === currentUser.id
+            ? { ...emp, status: normalized === 'busy' ? 'on_call' : normalized }
+            : emp,
+        ),
+      )
+      toast.success(`Availability updated to ${status === 'online' ? 'Available' : status}`)
+    },
+    [currentUser],
+  )
+
   const updateTelephonyConfig = useCallback(
-    (config: TelephonyProviderConfig) => {
+    async (
+      config: TelephonyProviderConfig,
+      options?: {
+        provider?: 'mock' | 'exotel' | 'plivo'
+        accountReference?: string
+        credentials?: Record<string, string>
+        recordingRetentionDays?: number
+      },
+    ) => {
       if (currentUser?.role !== 'super_admin') {
         toast.error('Forbidden: Only Super Admin can configure the central telephony provider.')
         return false
@@ -927,20 +993,25 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       setTelephony(enforced)
 
       if (isBackendConfigured) {
-        void callService
-          .updateTelephonySettings({
-            provider: 'mock',
+        try {
+          const updated = (await callService.updateTelephonySettings({
+            provider: options?.provider ?? config.provider ?? 'mock',
+            account_reference: options?.accountReference,
             incoming_number: enforced.virtualSlots[0].didNumber,
             outgoing_number: enforced.virtualSlots[1].didNumber,
-          })
-          .then(() => {
-            toast.success('Central telephony provider & 2 virtual slots updated')
-          })
-          .catch(() => {})
+            recording_retention_days: options?.recordingRetentionDays,
+            credentials: options?.credentials,
+          })) as Partial<TelephonyProviderConfig>
+          setTelephony((prev) => ({ ...prev, ...updated }))
+          toast.success('Central telephony settings saved')
+          return true
+        } catch {
+          return false
+        }
       } else {
-        toast.success('Central telephony provider & 2 virtual slots updated')
+        toast.success('Central telephony settings saved')
+        return true
       }
-      return true
     },
     [currentUser?.role],
   )
@@ -1056,6 +1127,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       addBranch,
       addEmployee,
       addTeam,
+      updatePresence,
       updateTelephonyConfig,
       updateRolePermission,
       markNotificationRead,
@@ -1117,6 +1189,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       addBranch,
       addEmployee,
       addTeam,
+      updatePresence,
       updateTelephonyConfig,
       updateRolePermission,
       markNotificationRead,

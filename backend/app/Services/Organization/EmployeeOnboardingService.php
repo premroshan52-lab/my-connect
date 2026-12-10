@@ -16,6 +16,7 @@ use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
 
 class EmployeeOnboardingService
 {
@@ -56,6 +57,8 @@ class EmployeeOnboardingService
             $nextSeq = User::withTrashed()->max('id') + 1;
             $employeeCode = $data['employee_code'] ?? sprintf('EMP-%04d', $nextSeq);
 
+            $generatedPassword = $data['password'] ?? Str::password(14);
+
             $user = User::create([
                 'organization_id' => $actor->organization_id,
                 'branch_id' => $branch->id,
@@ -64,7 +67,7 @@ class EmployeeOnboardingService
                 'name' => $data['name'],
                 'email' => $data['email'],
                 'phone' => $data['phone'] ?? null,
-                'password' => Hash::make($data['password']),
+                'password' => Hash::make($generatedPassword),
                 'status' => $data['status'] ?? 'active',
                 'email_verified_at' => now(),
             ]);

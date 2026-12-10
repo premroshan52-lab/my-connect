@@ -66,14 +66,14 @@ export function CallsAndRecordingsPage() {
     },
     {
       id: 'agent',
-      header: 'Agent & Ext',
+      header: 'Agent & Extension',
       sortable: true,
       accessor: (r) => r.agentName,
       cell: (r) => (
         <div>
           <p className="text-xs text-foreground">{r.agentName}</p>
           <p className="font-mono text-[10px] text-muted-foreground">
-            Ext {r.extension} &middot; Slot #{r.virtualSlot}
+            Extension {r.extension} &middot; Slot #{r.virtualSlot}
           </p>
         </div>
       ),

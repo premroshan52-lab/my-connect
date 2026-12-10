@@ -44,6 +44,7 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
     activeCall,
     visibleLeads,
     visibleEmployees,
+    telephony,
     isDemoMode,
     startOutboundCall,
     toggleMuteCall,
@@ -51,6 +52,7 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
     transferCall,
     endActiveCall,
     updateDraftCallNotes,
+    updatePresence,
   } = useAppStore()
   const { isReducedMotion } = useAuraMotion()
 
@@ -60,6 +62,10 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
   if (!currentUser) return null
 
   const recentContacts = visibleLeads.slice(0, 3)
+  const callingBlocked =
+    telephony.serviceStatus === 'configuration_required' ||
+    telephony.serviceStatus === 'calling_unavailable'
+  const supportsMidCall = telephony.supportsMidCallControls !== false
 
   const handleDialSubmit = () => {
     if (!dialNumber.trim()) return
@@ -76,7 +82,7 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
             type="button"
             onClick={() => onExpandedChange(true)}
             transition={springTransition}
-            aria-label="Open MY CONNECT Softphone"
+            aria-label="Open Phone"
             className={cn(
               'fixed right-4 bottom-20 z-50 hidden cursor-pointer items-center gap-3 rounded-2xl border px-3.5 py-2.5 shadow-[var(--shadow-float)] transition-colors md:bottom-5 md:flex',
               activeCall
@@ -87,19 +93,19 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
             <div
               className={cn(
                 'flex h-9 w-9 items-center justify-center rounded-xl text-white',
-                activeCall ? 'bg-success' : 'bg-primary',
+                activeCall ? 'bg-success' : callingBlocked ? 'bg-muted-foreground' : 'bg-primary',
               )}
             >
               <Phone className="h-4 w-4" />
             </div>
             <div className="text-left">
               <p className="text-xs font-semibold leading-tight">
-                {activeCall ? activeCall.customerName : 'Aura Softphone'}
+                {activeCall ? activeCall.customerName : 'Phone'}
               </p>
               <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
                 {activeCall
                   ? `${activeCall.state.replace('_', ' ')} · ${formatDuration(activeCall.elapsedSec)}`
-                  : `Ext ${currentUser.extension} · Ready`}
+                  : `Extension ${currentUser.extension} · ${callingBlocked ? 'Unavailable' : 'Ready'}`}
               </p>
             </div>
           </motion.button>
@@ -112,7 +118,7 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
             layoutId="aura-softphone-shell"
             transition={springTransition}
             role="region"
-            aria-label="MY CONNECT Softphone"
+            aria-label="Phone"
             className="fixed inset-x-3 bottom-3 z-[60] flex max-h-[86dvh] flex-col overflow-hidden rounded-2xl border bg-surface-elevated shadow-[var(--shadow-float)] md:inset-x-auto md:right-5 md:bottom-5 md:w-[360px]"
           >
             {/* Top Bar */}
@@ -127,25 +133,44 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
                         ? 'bg-warning'
                         : activeCall
                           ? 'bg-primary'
-                          : 'bg-success',
+                          : callingBlocked
+                            ? 'bg-muted-foreground'
+                            : 'bg-success',
                   )}
                 />
                 <span className="font-display text-xs font-semibold text-foreground">
-                  MY CONNECT Softphone
+                  Phone
                 </span>
                 <span className="rounded bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                  Ext {currentUser.extension}
+                  Extension {currentUser.extension}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => onExpandedChange(false)}
-                aria-label="Minimize softphone"
-                className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-surface-muted hover:text-foreground"
-              >
-                <ChevronDown className="h-4 w-4 hidden md:block" />
-                <X className="h-4 w-4 md:hidden" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                <select
+                  aria-label="Agent availability"
+                  value={currentUser.status === 'on_call' ? 'busy' : currentUser.status}
+                  onChange={(e) =>
+                    void updatePresence(
+                      e.target.value as 'online' | 'busy' | 'away' | 'offline',
+                    )
+                  }
+                  className="h-7 rounded-lg border bg-surface px-2 text-[11px] font-medium text-foreground focus:border-primary focus:outline-none"
+                >
+                  <option value="online">Available</option>
+                  <option value="busy">Busy</option>
+                  <option value="away">Away</option>
+                  <option value="offline">Offline</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => onExpandedChange(false)}
+                  aria-label="Minimize phone"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground hover:bg-surface-muted hover:text-foreground"
+                >
+                  <ChevronDown className="h-4 w-4 hidden md:block" />
+                  <X className="h-4 w-4 md:hidden" />
+                </button>
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto p-4">
@@ -195,7 +220,7 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
                       )}
                       {activeCall.state === 'on_hold' && (
                         <span className="rounded-full bg-warning-surface px-2.5 py-0.5 font-mono text-xs font-semibold text-warning-foreground tabular-nums">
-                          On Hold &middot; {formatDuration(activeCall.elapsedSec)}
+                          On hold &middot; {formatDuration(activeCall.elapsedSec)}
                         </span>
                       )}
                     </div>
@@ -221,10 +246,10 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
                   </div>
 
                   {/* Transfer Extension Selector */}
-                  {transferMode && (
+                  {transferMode && supportsMidCall && (
                     <div className="space-y-1.5 rounded-xl border bg-surface-muted/50 p-2.5">
                       <p className="text-[11px] font-semibold text-foreground">
-                        Transfer to Extension
+                        Transfer to extension
                       </p>
                       <div className="flex flex-wrap gap-1.5">
                         {visibleEmployees
@@ -251,7 +276,7 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
                   )}
 
                   {/* Call Controls */}
-                  <div className="grid grid-cols-4 gap-2 pt-1">
+                  <div className={cn('grid gap-2 pt-1', supportsMidCall ? 'grid-cols-4' : 'grid-cols-2')}>
                     <button
                       type="button"
                       onClick={toggleMuteCall}
@@ -270,37 +295,41 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
                       <span>{activeCall.muted ? 'Unmute' : 'Mute'}</span>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={toggleHoldCall}
-                      className={cn(
-                        'flex flex-col items-center justify-center gap-1 rounded-xl border py-2.5 text-[11px] font-medium transition-colors',
-                        activeCall.onHold
-                          ? 'border-warning bg-warning-surface text-warning-foreground'
-                          : 'bg-surface text-foreground hover:bg-surface-muted',
-                      )}
-                    >
-                      {activeCall.onHold ? (
-                        <Play className="h-4 w-4" />
-                      ) : (
-                        <Pause className="h-4 w-4" />
-                      )}
-                      <span>{activeCall.onHold ? 'Resume' : 'Hold'}</span>
-                    </button>
+                    {supportsMidCall && (
+                      <button
+                        type="button"
+                        onClick={toggleHoldCall}
+                        className={cn(
+                          'flex flex-col items-center justify-center gap-1 rounded-xl border py-2.5 text-[11px] font-medium transition-colors',
+                          activeCall.onHold
+                            ? 'border-warning bg-warning-surface text-warning-foreground'
+                            : 'bg-surface text-foreground hover:bg-surface-muted',
+                        )}
+                      >
+                        {activeCall.onHold ? (
+                          <Play className="h-4 w-4" />
+                        ) : (
+                          <Pause className="h-4 w-4" />
+                        )}
+                        <span>{activeCall.onHold ? 'Resume' : 'Hold'}</span>
+                      </button>
+                    )}
 
-                    <button
-                      type="button"
-                      onClick={() => setTransferMode((v) => !v)}
-                      className={cn(
-                        'flex flex-col items-center justify-center gap-1 rounded-xl border py-2.5 text-[11px] font-medium transition-colors',
-                        transferMode
-                          ? 'border-primary bg-accent-surface text-accent-foreground'
-                          : 'bg-surface text-foreground hover:bg-surface-muted',
-                      )}
-                    >
-                      <ArrowRightLeft className="h-4 w-4" />
-                      <span>Transfer</span>
-                    </button>
+                    {supportsMidCall && (
+                      <button
+                        type="button"
+                        onClick={() => setTransferMode((v) => !v)}
+                        className={cn(
+                          'flex flex-col items-center justify-center gap-1 rounded-xl border py-2.5 text-[11px] font-medium transition-colors',
+                          transferMode
+                            ? 'border-primary bg-accent-surface text-accent-foreground'
+                            : 'bg-surface text-foreground hover:bg-surface-muted',
+                        )}
+                      >
+                        <ArrowRightLeft className="h-4 w-4" />
+                        <span>Transfer</span>
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -315,6 +344,21 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
               ) : (
                 /* Idle State: Minimal Keypad + Recent Contacts */
                 <div className="space-y-4">
+                  {callingBlocked && (
+                    <div className="rounded-xl border border-warning/35 bg-warning-surface/60 px-3 py-2 text-xs text-foreground">
+                      <p className="font-semibold">
+                        {telephony.serviceStatus === 'configuration_required'
+                          ? 'Calling service is not configured.'
+                          : 'Calling unavailable.'}
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-muted-foreground">
+                        {currentUser.role === 'super_admin'
+                          ? 'Configure your telephony provider in Settings to enable incoming and outgoing calls.'
+                          : 'Contact your administrator to enable calling.'}
+                      </p>
+                    </div>
+                  )}
+
                   <div className="flex items-center gap-2 rounded-xl border bg-surface-muted/50 px-3 py-2">
                     <input
                       type="tel"
@@ -362,18 +406,18 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
 
                   <button
                     type="button"
-                    disabled={!dialNumber.trim()}
+                    disabled={!dialNumber.trim() || callingBlocked}
                     onClick={handleDialSubmit}
                     className="flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-success text-xs font-semibold text-white shadow-sm transition-all hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     <Phone className="h-4 w-4" />
-                    Place Call
+                    Place call
                   </button>
 
                   {/* Recent Quick-Dial Contacts */}
                   <div className="border-t pt-3">
-                    <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      Quick Dial Queue
+                    <p className="mb-2 text-xs font-semibold text-muted-foreground">
+                      Quick dial queue
                     </p>
                     <div className="space-y-1.5">
                       {recentContacts.map((lead) => (

@@ -309,7 +309,7 @@ export function OperationsCenterPage() {
                       <div>
                         <p className="font-semibold text-foreground">{emp.name}</p>
                         <p className="font-mono text-[11px] text-muted-foreground">
-                          Ext {emp.extension} &middot; {emp.callsToday} calls today
+                          Extension {emp.extension} &middot; {emp.callsToday} calls today
                         </p>
                       </div>
                       <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[10px] capitalize">

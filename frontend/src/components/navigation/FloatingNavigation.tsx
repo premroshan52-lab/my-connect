@@ -172,11 +172,11 @@ export function FloatingNavigation() {
               className="overflow-hidden border-b px-3.5 py-2.5"
             >
               <div className="rounded-xl bg-surface-muted/65 px-2.5 py-2">
-                <p className="truncate text-[11px] font-semibold text-foreground">
-                  MY CONNECT ERP
+                <p className="truncate text-[12px] font-semibold text-foreground">
+                  {currentUser.organization?.name ?? 'MY CONNECT'}
                 </p>
-                <p className="truncate font-mono text-[10px] text-muted-foreground">
-                  Ext {currentUser.extension} &middot; {currentUser.role.replace('_', ' ')}
+                <p className="truncate text-[11px] text-muted-foreground tabular-nums">
+                  Extension {currentUser.extension} &middot; {currentUser.title}
                 </p>
               </div>
             </motion.div>
