@@ -1,0 +1,66 @@
+FROM php:8.3-fpm-alpine
+
+# Install system dependencies, Nginx, envsubst (gettext), and PHP extensions
+RUN apk add --no-cache \
+    bash \
+    curl \
+    gettext \
+    nginx \
+    icu-dev \
+    libzip-dev \
+    libpng-dev \
+    libjpeg-turbo-dev \
+    freetype-dev \
+    oniguruma-dev \
+    linux-headers \
+    $PHPIZE_DEPS \
+    && docker-php-ext-configure gd --with-freetype --with-jpeg \
+    && docker-php-ext-install -j$(nproc) \
+        pdo_mysql \
+        mbstring \
+        exif \
+        pcntl \
+        bcmath \
+        gd \
+        intl \
+        zip \
+        opcache \
+    && pecl install redis \
+    && docker-php-ext-enable redis \
+    && apk del $PHPIZE_DEPS
+
+COPY --from=composer:2.8 /usr/bin/composer /usr/bin/composer
+
+WORKDIR /var/www/html
+
+# Install production PHP dependencies first for Docker layer caching
+COPY composer.json composer.lock ./
+RUN composer install \
+    --no-dev \
+    --no-interaction \
+    --prefer-dist \
+    --optimize-autoloader \
+    --no-scripts
+
+# Copy application source
+COPY . .
+
+# Finalize autoloader & production PHP ini
+RUN composer dump-autoload --optimize --no-dev \
+    && mkdir -p storage/app/private/recordings storage/app/private/exports storage/app/private/imports \
+                storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs \
+                bootstrap/cache /run/nginx \
+    && chown -R www-data:www-data storage bootstrap/cache \
+    && chmod -R 775 storage bootstrap/cache
+
+COPY docker/php/local.ini /usr/local/etc/php/conf.d/local.ini
+COPY docker/render/nginx.conf.template /etc/nginx/templates/default.conf.template
+COPY docker/render/start.sh /usr/local/bin/render-start.sh
+RUN sed -i 's/\r$//' /usr/local/bin/render-start.sh && chmod +x /usr/local/bin/render-start.sh
+
+ENV PORT=10000
+ENV SERVICE_ROLE=web
+
+EXPOSE 10000
+
+ENTRYPOINT ["/usr/local/bin/render-start.sh"]

@@ -1,0 +1,306 @@
+# MY CONNECT — Render Blueprint
+# Note: Render provides managed Key Value (Redis) natively.
+# Connect an external managed MySQL 8.0 database (Aiven, AWS RDS, DigitalOcean, etc.)
+# via the DB_* environment variables marked `sync: false`.
+
+services:
+  - type: web
+    name: myconnect-api
+    runtime: docker
+    dockerfilePath: backend/Dockerfile.render
+    dockerContext: backend
+    plan: starter
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: SERVICE_ROLE
+        value: web
+      - key: RUN_MIGRATIONS
+        value: "false"
+      - key: APP_NAME
+        value: "MY CONNECT"
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: "false"
+      - key: APP_KEY
+        sync: false
+      - key: APP_URL
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: LOG_CHANNEL
+        value: stderr
+      - key: LOG_LEVEL
+        value: warning
+      - key: DB_CONNECTION
+        value: mysql
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        value: "3306"
+      - key: DB_DATABASE
+        value: myconnect_db
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: MYSQL_ATTR_SSL_CA
+        sync: false
+      - key: SESSION_DRIVER
+        value: redis
+      - key: SESSION_LIFETIME
+        value: "120"
+      - key: SESSION_SECURE_COOKIE
+        value: "true"
+      - key: SESSION_HTTP_ONLY
+        value: "true"
+      - key: SESSION_SAME_SITE
+        value: lax
+      - key: SESSION_DOMAIN
+        sync: false
+      - key: SANCTUM_STATEFUL_DOMAINS
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: CACHE_STORE
+        value: redis
+      - key: QUEUE_CONNECTION
+        value: redis
+      - key: BROADCAST_CONNECTION
+        value: reverb
+      - key: REDIS_HOST
+        fromService:
+          type: keyvalue
+          name: myconnect-redis
+          property: host
+      - key: REDIS_PORT
+        fromService:
+          type: keyvalue
+          name: myconnect-redis
+          property: port
+      - key: REDIS_PASSWORD
+        fromService:
+          type: keyvalue
+          name: myconnect-redis
+          property: password
+      - key: REVERB_APP_ID
+        value: myconnect-prod
+      - key: REVERB_APP_KEY
+        sync: false
+      - key: REVERB_APP_SECRET
+        sync: false
+      - key: REVERB_HOST
+        sync: false
+      - key: REVERB_PORT
+        value: "443"
+      - key: REVERB_SCHEME
+        value: https
+      - key: TELEPHONY_PROVIDER
+        value: exotel
+      - key: TELEPHONY_SIMULATED_MODE
+        value: "false"
+      - key: EXOTEL_ACCOUNT_SID
+        sync: false
+      - key: EXOTEL_API_KEY
+        sync: false
+      - key: EXOTEL_API_TOKEN
+        sync: false
+      - key: EXOTEL_SUBDOMAIN
+        value: api.exotel.com
+      - key: EXOTEL_WEBHOOK_SECRET
+        sync: false
+      - key: FILESYSTEM_DISK
+        value: s3
+      - key: RECORDING_DISK
+        value: s3
+      - key: RECORDING_RETENTION_DAYS
+        value: "90"
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: AWS_DEFAULT_REGION
+        value: ap-south-1
+      - key: AWS_BUCKET
+        sync: false
+      - key: ALLOW_DEMO_SEEDING
+        value: "false"
+
+  - type: web
+    name: myconnect-reverb
+    runtime: docker
+    dockerfilePath: backend/Dockerfile.render
+    dockerContext: backend
+    plan: starter
+    envVars:
+      - key: SERVICE_ROLE
+        value: reverb
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: "false"
+      - key: APP_KEY
+        sync: false
+      - key: DB_CONNECTION
+        value: mysql
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        value: "3306"
+      - key: DB_DATABASE
+        value: myconnect_db
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: CACHE_STORE
+        value: redis
+      - key: QUEUE_CONNECTION
+        value: redis
+      - key: BROADCAST_CONNECTION
+        value: reverb
+      - key: REDIS_HOST
+        fromService:
+          type: keyvalue
+          name: myconnect-redis
+          property: host
+      - key: REDIS_PORT
+        fromService:
+          type: keyvalue
+          name: myconnect-redis
+          property: port
+      - key: REDIS_PASSWORD
+        fromService:
+          type: keyvalue
+          name: myconnect-redis
+          property: password
+      - key: REVERB_APP_ID
+        value: myconnect-prod
+      - key: REVERB_APP_KEY
+        sync: false
+      - key: REVERB_APP_SECRET
+        sync: false
+      - key: REVERB_HOST
+        sync: false
+      - key: REVERB_PORT
+        value: "443"
+      - key: REVERB_SCHEME
+        value: https
+      - key: REVERB_SCALING_ENABLED
+        value: "true"
+
+  - type: worker
+    name: myconnect-queue
+    runtime: docker
+    dockerfilePath: backend/Dockerfile.render
+    dockerContext: backend
+    plan: starter
+    envVars:
+      - key: SERVICE_ROLE
+        value: queue
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: "false"
+      - key: APP_KEY
+        sync: false
+      - key: DB_CONNECTION
+        value: mysql
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        value: "3306"
+      - key: DB_DATABASE
+        value: myconnect_db
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: CACHE_STORE
+        value: redis
+      - key: QUEUE_CONNECTION
+        value: redis
+      - key: BROADCAST_CONNECTION
+        value: reverb
+      - key: REDIS_HOST
+        fromService:
+          type: keyvalue
+          name: myconnect-redis
+          property: host
+      - key: REDIS_PORT
+        fromService:
+          type: keyvalue
+          name: myconnect-redis
+          property: port
+      - key: REDIS_PASSWORD
+        fromService:
+          type: keyvalue
+          name: myconnect-redis
+          property: password
+      - key: FILESYSTEM_DISK
+        value: s3
+      - key: RECORDING_DISK
+        value: s3
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: AWS_DEFAULT_REGION
+        value: ap-south-1
+      - key: AWS_BUCKET
+        sync: false
+
+  - type: worker
+    name: myconnect-scheduler
+    runtime: docker
+    dockerfilePath: backend/Dockerfile.render
+    dockerContext: backend
+    plan: starter
+    envVars:
+      - key: SERVICE_ROLE
+        value: scheduler
+      - key: APP_ENV
+        value: production
+      - key: APP_DEBUG
+        value: "false"
+      - key: APP_KEY
+        sync: false
+      - key: DB_CONNECTION
+        value: mysql
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        value: "3306"
+      - key: DB_DATABASE
+        value: myconnect_db
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: CACHE_STORE
+        value: redis
+      - key: QUEUE_CONNECTION
+        value: redis
+      - key: BROADCAST_CONNECTION
+        value: reverb
+      - key: REDIS_HOST
+        fromService:
+          type: keyvalue
+          name: myconnect-redis
+          property: host
+      - key: REDIS_PORT
+        fromService:
+          type: keyvalue
+          name: myconnect-redis
+          property: port
+      - key: REDIS_PASSWORD
+        fromService:
+          type: keyvalue
+          name: myconnect-redis
+          property: password
+
+  - type: keyvalue
+    name: myconnect-redis
+    plan: starter
+    maxmemoryPolicy: noeviction
+    ipAllowList: []

@@ -1,12 +1,17 @@
 import axios, { type AxiosError } from 'axios'
 import { toast } from 'sonner'
 
-const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') ?? ''
+const RAW_API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.trim().replace(/\/$/, '') ?? ''
+const API_URL = RAW_API_URL || (import.meta.env.DEV ? 'http://localhost:8000/api/v1' : '/api/v1')
+const RAW_API_ROOT = (import.meta.env.VITE_API_ROOT as string | undefined)?.trim().replace(/\/$/, '')
 const API_ROOT =
-  (import.meta.env.VITE_API_ROOT as string | undefined)?.replace(/\/$/, '') ??
-  (API_URL ? API_URL.replace(/\/api\/v1$/, '') : '')
+  RAW_API_ROOT !== undefined
+    ? RAW_API_ROOT
+    : API_URL.startsWith('http')
+      ? API_URL.replace(/\/api\/v1$/, '')
+      : ''
 
-export const isBackendConfigured = Boolean(API_URL)
+export const isBackendConfigured = Boolean(RAW_API_URL) || import.meta.env.PROD
 
 export interface ApiEnvelope<T> {
   success: boolean
@@ -16,7 +21,7 @@ export interface ApiEnvelope<T> {
 }
 
 export const apiClient = axios.create({
-  baseURL: API_URL || 'http://localhost:8000/api/v1',
+  baseURL: API_URL,
   withCredentials: true,
   withXSRFToken: true,
   timeout: 20000,
@@ -29,7 +34,7 @@ export const apiClient = axios.create({
 let csrfInitialized = false
 
 export async function ensureSanctumCsrfCookie(): Promise<void> {
-  if (!API_ROOT || csrfInitialized) return
+  if (!isBackendConfigured || csrfInitialized) return
   await axios.get(`${API_ROOT}/sanctum/csrf-cookie`, {
     withCredentials: true,
   })

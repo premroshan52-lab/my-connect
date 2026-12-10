@@ -108,7 +108,10 @@ class WebhookController extends Controller
                         }
                         if ($mappedStatus->isTerminal()) {
                             $updates['ended_at'] = now();
-                            $updates['duration_seconds'] = (int) $request->input('Duration', $request->input('DialCallDuration', 0));
+                            $updates['duration_seconds'] = (int) $request->input(
+                                'ConversationDuration',
+                                $request->input('Duration', $request->input('DialCallDuration', 0))
+                            );
                         }
                         $call->update($updates);
 

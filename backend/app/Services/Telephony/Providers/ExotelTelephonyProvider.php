@@ -94,14 +94,19 @@ class ExotelTelephonyProvider implements TelephonyProviderInterface
     {
         $creds = $account->encrypted_credentials ?? [];
         $secret = $creds['webhook_secret'] ?? config('telephony.exotel.webhook_secret');
-        $signature = $request->header('X-Exotel-Signature');
 
-        if (! $secret || ! $signature) {
+        if (! $secret) {
             return false;
         }
 
-        $expected = base64_encode(hash_hmac('sha256', $request->getContent(), $secret, true));
+        $signature = $request->header('X-Exotel-Signature');
+        if ($signature) {
+            $expected = base64_encode(hash_hmac('sha256', $request->getContent(), $secret, true));
+            return hash_equals($expected, $signature);
+        }
 
-        return hash_equals($expected, $signature);
+        $token = (string) ($request->header('X-Webhook-Secret') ?: $request->query('token', ''));
+
+        return $token !== '' && hash_equals((string) $secret, $token);
     }
 }
