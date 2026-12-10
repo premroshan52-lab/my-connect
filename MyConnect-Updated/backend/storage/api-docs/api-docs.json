@@ -1,0 +1,80 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "MY CONNECT — Enterprise Telecalling ERP & CRM API",
+    "version": "1.0.0",
+    "description": "OK BOZ (CS-03) Enterprise Telecalling ERP & CRM API supporting Sanctum cookie SPA auth, mobile Bearer tokens, branch-isolated RBAC, cloud telephony (Mock/Exotel/Plivo), and Laravel Reverb signaling."
+  },
+  "servers": [
+    { "url": "http://localhost:8000", "description": "Local Docker Nginx Gateway" }
+  ],
+  "paths": {
+    "/api/v1/health": {
+      "get": {
+        "tags": ["System"],
+        "summary": "Check MySQL 8.0 and Redis connectivity",
+        "responses": {
+          "200": { "description": "All dependencies operational" },
+          "503": { "description": "Required dependencies unavailable" }
+        }
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "tags": ["Authentication"],
+        "summary": "Session-cookie SPA login (requires /sanctum/csrf-cookie)",
+        "responses": { "200": { "description": "Authenticated" }, "401": { "description": "Invalid credentials" } }
+      }
+    },
+    "/api/v1/auth/mobile/login": {
+      "post": {
+        "tags": ["Authentication"],
+        "summary": "Device-scoped Sanctum Bearer token login for Flutter mobile app",
+        "responses": { "200": { "description": "Token issued" } }
+      }
+    },
+    "/api/v1/branches": {
+      "get": { "tags": ["Organization"], "summary": "List authorized branches", "responses": { "200": { "description": "OK" } } },
+      "post": { "tags": ["Organization"], "summary": "Create branch (Super Admin only)", "responses": { "201": { "description": "Created" }, "403": { "description": "Forbidden" } } }
+    },
+    "/api/v1/employees": {
+      "get": { "tags": ["Organization"], "summary": "List branch-scoped employees with extensions", "responses": { "200": { "description": "OK" } } },
+      "post": { "tags": ["Organization"], "summary": "Create employee with transaction-safe unique extension", "responses": { "201": { "description": "Created" } } }
+    },
+    "/api/v1/leads": {
+      "get": { "tags": ["CRM"], "summary": "List branch/role-isolated leads", "responses": { "200": { "description": "OK" } } },
+      "post": { "tags": ["CRM"], "summary": "Create lead", "responses": { "201": { "description": "Created" } } }
+    },
+    "/api/v1/leads/import/preview": {
+      "post": { "tags": ["CRM"], "summary": "Preview XLSX/CSV import with phone validation & duplicate detection", "responses": { "200": { "description": "Preview ready" } } }
+    },
+    "/api/v1/leads/import/confirm": {
+      "post": { "tags": ["CRM"], "summary": "Confirm and queue/run bulk lead import", "responses": { "202": { "description": "Queued" } } }
+    },
+    "/api/v1/telephony/settings": {
+      "get": { "tags": ["Telephony"], "summary": "Get central telephony configuration & 2 virtual number slots", "responses": { "200": { "description": "OK" } } },
+      "put": { "tags": ["Telephony"], "summary": "Configure central provider & 2 virtual slots (Super Admin only)", "responses": { "200": { "description": "Updated" }, "403": { "description": "Forbidden" } } }
+    },
+    "/api/v1/calls/initiate": {
+      "post": { "tags": ["Calls"], "summary": "Initiate outbound call via configured provider", "responses": { "201": { "description": "Initiated" }, "422": { "description": "Active call or DNC blocked" } } }
+    },
+    "/api/v1/calls/{id}/disposition": {
+      "post": { "tags": ["Calls"], "summary": "Submit final call disposition (updates lead, timeline & follow-up atomically)", "responses": { "201": { "description": "Saved" } } }
+    },
+    "/api/v1/recordings": {
+      "get": { "tags": ["Recordings"], "summary": "List authorized recordings (Employees receive HTTP 403)", "responses": { "200": { "description": "OK" }, "403": { "description": "Forbidden" } } }
+    },
+    "/api/v1/dashboard/overview": {
+      "get": { "tags": ["Analytics"], "summary": "Get MySQL-calculated dashboard metrics", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/v1/reports/export": {
+      "post": { "tags": ["Reports"], "summary": "Generate XLSX, CSV, or PDF export in private storage", "responses": { "202": { "description": "Export initialized" } } }
+    },
+    "/api/webhooks/exotel": {
+      "post": { "tags": ["Webhooks"], "summary": "Signed idempotent Exotel call status webhook", "responses": { "200": { "description": "Processed" }, "403": { "description": "Invalid signature" } } }
+    },
+    "/api/webhooks/plivo": {
+      "post": { "tags": ["Webhooks"], "summary": "Signed idempotent Plivo call status webhook", "responses": { "200": { "description": "Processed" }, "403": { "description": "Invalid signature" } } }
+    }
+  }
+}

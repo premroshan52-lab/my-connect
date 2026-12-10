@@ -1,0 +1,247 @@
+{
+  "info": {
+    "name": "MY CONNECT — Enterprise Telecalling ERP & CRM (CS-03)",
+    "description": "Sanctum CSRF + cookie-based SPA & mobile API collection covering all 18 operational folders and negative RBAC tests.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "01 Authentication",
+      "item": [
+        {
+          "name": "Initialize CSRF Cookie",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 204', () => pm.response.to.have.status(204));",
+                  "const xsrf = pm.cookies.get('XSRF-TOKEN');",
+                  "if (xsrf) pm.environment.set('xsrf_token', decodeURIComponent(xsrf));"
+                ]
+              }
+            }
+          ],
+          "request": { "method": "GET", "url": "{{base_url}}/sanctum/csrf-cookie" }
+        },
+        {
+          "name": "Login (Super Admin)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status 200 & success true', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json().success).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "X-XSRF-TOKEN", "value": "{{xsrf_token}}" }, { "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"email\":\"superadmin@myconnect.example\",\"password\":\"{{demo_password}}\",\"remember\":true}" },
+            "url": "{{api_url}}/auth/login"
+          }
+        },
+        { "name": "Get Authenticated User (/me)", "request": { "method": "GET", "url": "{{api_url}}/auth/me" } },
+        { "name": "Logout", "request": { "method": "POST", "header": [{ "key": "X-XSRF-TOKEN", "value": "{{xsrf_token}}" }], "url": "{{api_url}}/auth/logout" } }
+      ]
+    },
+    {
+      "name": "02 Organization Management",
+      "item": [
+        { "name": "Health Check (MySQL + Redis)", "request": { "method": "GET", "url": "{{api_url}}/health" } },
+        { "name": "List Organizations", "request": { "method": "GET", "url": "{{api_url}}/organizations" } },
+        { "name": "List Audit Logs", "request": { "method": "GET", "url": "{{api_url}}/audit-logs" } }
+      ]
+    },
+    {
+      "name": "03 Branch Management",
+      "item": [
+        { "name": "List Branches", "request": { "method": "GET", "url": "{{api_url}}/branches" } },
+        {
+          "name": "Create Branch (Super Admin)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "X-XSRF-TOKEN", "value": "{{xsrf_token}}" }, { "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"name\":\"Pune Desk\",\"code\":\"PNQ\",\"location\":\"Pune, MH\"}" },
+            "url": "{{api_url}}/branches"
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 Employee Management",
+      "item": [
+        { "name": "List Employees", "request": { "method": "GET", "url": "{{api_url}}/employees" } },
+        {
+          "name": "Create Employee (Auto Extension)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "X-XSRF-TOKEN", "value": "{{xsrf_token}}" }, { "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"name\":\"Meera Nair\",\"email\":\"meera.n@myconnect.example\",\"password\":\"AgentPass#2026\",\"role\":\"employee\",\"branch_id\":1}" },
+            "url": "{{api_url}}/employees"
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 Team Management",
+      "item": [
+        { "name": "List Teams", "request": { "method": "GET", "url": "{{api_url}}/teams" } },
+        { "name": "List Extensions", "request": { "method": "GET", "url": "{{api_url}}/extensions" } }
+      ]
+    },
+    {
+      "name": "06 Customer Management",
+      "item": [
+        { "name": "List Customers", "request": { "method": "GET", "url": "{{api_url}}/customers" } },
+        { "name": "Customer Timeline", "request": { "method": "GET", "url": "{{api_url}}/customers/1/timeline" } },
+        {
+          "name": "Add Customer Note",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "X-XSRF-TOKEN", "value": "{{xsrf_token}}" }, { "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"note\":\"Confirmed quarterly seat expansion timeline.\"}" },
+            "url": "{{api_url}}/customers/1/notes"
+          }
+        }
+      ]
+    },
+    {
+      "name": "07 Lead Management",
+      "item": [
+        { "name": "List Leads", "request": { "method": "GET", "url": "{{api_url}}/leads" } },
+        {
+          "name": "Update Lead Status",
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "X-XSRF-TOKEN", "value": "{{xsrf_token}}" }, { "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"status\":\"interested\"}" },
+            "url": "{{api_url}}/leads/{{lead_id}}/status"
+          }
+        }
+      ]
+    },
+    {
+      "name": "08 Excel and CSV Import",
+      "item": [
+        { "name": "Import Preview (multipart)", "request": { "method": "POST", "url": "{{api_url}}/leads/import/preview" } },
+        { "name": "Get Import Status", "request": { "method": "GET", "url": "{{api_url}}/imports/1" } }
+      ]
+    },
+    {
+      "name": "09 Telephony Configuration",
+      "item": [
+        { "name": "Get Central Telephony Settings", "request": { "method": "GET", "url": "{{api_url}}/telephony/settings" } },
+        {
+          "name": "Update Central Provider & 2 Virtual Slots",
+          "request": {
+            "method": "PUT",
+            "header": [{ "key": "X-XSRF-TOKEN", "value": "{{xsrf_token}}" }, { "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"provider\":\"mock\",\"incoming_number\":\"+91-80-5550-0100\",\"outgoing_number\":\"+91-80-5550-0200\"}" },
+            "url": "{{api_url}}/telephony/settings"
+          }
+        }
+      ]
+    },
+    {
+      "name": "10 Outgoing Calls",
+      "item": [
+        {
+          "name": "Initiate Outbound Call",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "X-XSRF-TOKEN", "value": "{{xsrf_token}}" }, { "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"lead_id\":1}" },
+            "url": "{{api_url}}/calls/initiate"
+          }
+        },
+        { "name": "Answer Call", "request": { "method": "POST", "url": "{{api_url}}/calls/{{call_id}}/answer" } },
+        { "name": "End Call", "request": { "method": "POST", "url": "{{api_url}}/calls/{{call_id}}/end" } }
+      ]
+    },
+    {
+      "name": "11 Incoming Calls",
+      "item": [
+        { "name": "Simulate Incoming Call", "request": { "method": "POST", "url": "{{api_url}}/calls/simulate-incoming" } },
+        { "name": "Get Live Calls & Pending Disposition", "request": { "method": "GET", "url": "{{api_url}}/calls/live" } }
+      ]
+    },
+    {
+      "name": "12 Call Disposition",
+      "item": [
+        {
+          "name": "Submit Call Disposition",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "X-XSRF-TOKEN", "value": "{{xsrf_token}}" }, { "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"outcome\":\"interested\",\"notes\":\"Positive discovery call\",\"follow_up_required\":true}" },
+            "url": "{{api_url}}/calls/{{call_id}}/disposition"
+          }
+        }
+      ]
+    },
+    {
+      "name": "13 Call Recordings",
+      "item": [
+        { "name": "List Recordings (Admin Only)", "request": { "method": "GET", "url": "{{api_url}}/recordings" } },
+        { "name": "Get Signed Playback URL", "request": { "method": "GET", "url": "{{api_url}}/recordings/{{recording_id}}/playback" } }
+      ]
+    },
+    {
+      "name": "14 Follow-ups",
+      "item": [
+        { "name": "List Follow-ups", "request": { "method": "GET", "url": "{{api_url}}/follow-ups" } },
+        { "name": "Complete Follow-up", "request": { "method": "POST", "url": "{{api_url}}/follow-ups/{{followup_id}}/complete" } }
+      ]
+    },
+    {
+      "name": "15 Dashboard Analytics",
+      "item": [
+        { "name": "Dashboard Overview", "request": { "method": "GET", "url": "{{api_url}}/dashboard/overview?range=30d" } },
+        { "name": "Call Trends", "request": { "method": "GET", "url": "{{api_url}}/dashboard/call-trends?range=30d" } },
+        { "name": "Live Connections", "request": { "method": "GET", "url": "{{api_url}}/dashboard/live-connections" } }
+      ]
+    },
+    {
+      "name": "16 Reports",
+      "item": [
+        {
+          "name": "Export CSV Report",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "X-XSRF-TOKEN", "value": "{{xsrf_token}}" }, { "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"report_type\":\"calls\",\"format\":\"csv\",\"sync\":true}" },
+            "url": "{{api_url}}/reports/export"
+          }
+        }
+      ]
+    },
+    {
+      "name": "17 Notifications",
+      "item": [
+        { "name": "List Notifications", "request": { "method": "GET", "url": "{{api_url}}/notifications" } },
+        { "name": "Mark All Read", "request": { "method": "POST", "url": "{{api_url}}/notifications/read-all" } }
+      ]
+    },
+    {
+      "name": "18 Security Tests",
+      "item": [
+        {
+          "name": "Unauthenticated Check (Expect 401)",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('Rejects 401', () => pm.response.to.have.status(401));"] } }],
+          "request": { "method": "GET", "url": "{{api_url}}/auth/me" }
+        },
+        {
+          "name": "Employee Recording Access (Expect 403)",
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('Rejects Employee 403', () => pm.response.to.have.status(403));"] } }],
+          "request": { "method": "GET", "url": "{{api_url}}/recordings" }
+        }
+      ]
+    }
+  ]
+}
