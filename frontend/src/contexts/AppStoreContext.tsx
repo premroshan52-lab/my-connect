@@ -305,7 +305,12 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     return () => window.clearInterval(interval)
   }, [currentUserId])
 
-  // Subscribe to Laravel Reverb private WebSocket channels
+  const refreshWorkspaceDataRef = React.useRef(refreshWorkspaceData)
+  useEffect(() => {
+    refreshWorkspaceDataRef.current = refreshWorkspaceData
+  }, [refreshWorkspaceData])
+
+  // Subscribe to Laravel Reverb private WebSocket channels (only when authenticated)
   useEffect(() => {
     if (!isBackendConfigured || !currentUserId || !currentUserBranchId) return
 
@@ -357,14 +362,14 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           setPendingDispositionCall({ ...prev, state: 'disconnected' })
           return null
         })
-        void refreshWorkspaceData()
+        void refreshWorkspaceDataRef.current()
       })
       .listen('.CallFailed', (e: { callId: string }) => {
         setActiveCall((prev) =>
           prev && prev.backendCallId === String(e.callId) ? null : prev,
         )
         toast.error('Call could not be connected.')
-        void refreshWorkspaceData()
+        void refreshWorkspaceDataRef.current()
       })
 
     const branchChannel = echo.private(`branch.${currentUserBranchId}`)
@@ -376,14 +381,14 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         void leadService.list().then(setLeads).catch(() => {})
       })
       .listen('.DashboardMetricsUpdated', () => {
-        void refreshWorkspaceData()
+        void refreshWorkspaceDataRef.current()
       })
 
     return () => {
       echo.leave(`user.${currentUserId}`)
       echo.leave(`branch.${currentUserBranchId}`)
     }
-  }, [currentUserId, currentUserBranchId, refreshWorkspaceData])
+  }, [currentUserId, currentUserBranchId])
 
   // Active call timer progression
   const activeCallId = activeCall?.callId

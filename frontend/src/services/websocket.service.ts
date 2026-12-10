@@ -74,10 +74,14 @@ export function getEchoClient(): Echo<'reverb'> | null {
         void ensureSanctumCsrfCookie()
           .then(() =>
             apiClient.post<NonNullable<Parameters<ChannelAuthorizationCallback>[1]>>(
-              `${apiRoot}/broadcasting/auth`,
+              '/broadcasting/auth',
               {
                 socket_id: socketId,
                 channel_name: channel.name,
+              },
+              {
+                // Override apiClient's '/api/v1' baseURL so Laravel's '/broadcasting/auth' is hit directly
+                baseURL: apiRoot,
               },
             ),
           )
