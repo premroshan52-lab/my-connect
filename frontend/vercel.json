@@ -16,18 +16,18 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://bunkbed-customs-stress.ngrok-free.dev/api/:path*"
+      "destination": "/api/proxy?__path=/api/:path*"
     },
     {
       "source": "/sanctum/:path*",
-      "destination": "https://bunkbed-customs-stress.ngrok-free.dev/sanctum/:path*"
+      "destination": "/api/proxy?__path=/sanctum/:path*"
     },
     {
       "source": "/broadcasting/:path*",
-      "destination": "https://bunkbed-customs-stress.ngrok-free.dev/broadcasting/:path*"
+      "destination": "/api/proxy?__path=/broadcasting/:path*"
     },
     {
-      "source": "/(.*)",
+      "source": "/((?!api/|sanctum/|broadcasting/).*)",
       "destination": "/index.html"
     }
   ]

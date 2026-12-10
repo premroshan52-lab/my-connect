@@ -341,6 +341,31 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       .listen('.FollowUpReminder', (e: { title: string }) => {
         toast.info(`Follow-up reminder: ${e.title}`)
       })
+      .listen('.CallRinging', (e: { callId: string }) => {
+        setActiveCall((prev) =>
+          prev && prev.backendCallId === String(e.callId) ? { ...prev, state: 'ringing' } : prev,
+        )
+      })
+      .listen('.CallConnected', (e: { callId: string }) => {
+        setActiveCall((prev) =>
+          prev && prev.backendCallId === String(e.callId) ? { ...prev, state: 'connected' } : prev,
+        )
+      })
+      .listen('.CallEnded', (e: { callId: string }) => {
+        setActiveCall((prev) => {
+          if (!prev || prev.backendCallId !== String(e.callId)) return prev
+          setPendingDispositionCall({ ...prev, state: 'disconnected' })
+          return null
+        })
+        void refreshWorkspaceData()
+      })
+      .listen('.CallFailed', (e: { callId: string }) => {
+        setActiveCall((prev) =>
+          prev && prev.backendCallId === String(e.callId) ? null : prev,
+        )
+        toast.error('Call could not be connected.')
+        void refreshWorkspaceData()
+      })
 
     const branchChannel = echo.private(`branch.${currentUserBranchId}`)
     branchChannel
@@ -365,7 +390,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const activeCallState = activeCall?.state
 
   useEffect(() => {
-    if (!activeCallId || !activeCallState) return
+    if (!activeCallId || !activeCallState || !isDemoMode) return
 
     if (activeCallState === 'connecting') {
       const t = window.setTimeout(() => {
