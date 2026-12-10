@@ -28,6 +28,7 @@ export const apiClient = axios.create({
   headers: {
     Accept: 'application/json',
     'Content-Type': 'application/json',
+    'ngrok-skip-browser-warning': 'true',
   },
 })
 
@@ -37,6 +38,9 @@ export async function ensureSanctumCsrfCookie(): Promise<void> {
   if (!isBackendConfigured || csrfInitialized) return
   await axios.get(`${API_ROOT}/sanctum/csrf-cookie`, {
     withCredentials: true,
+    headers: {
+      'ngrok-skip-browser-warning': 'true',
+    },
   })
   csrfInitialized = true
 }

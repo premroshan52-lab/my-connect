@@ -28,7 +28,7 @@ use Illuminate\Support\Facades\Route;
 
 // Telephony Provider Webhooks (authenticated by provider signature)
 Route::prefix('webhooks')->group(function () {
-    Route::post('/exotel', [WebhookController::class, 'exotel'])->name('webhooks.exotel');
+    Route::match(['get', 'post'], '/exotel', [WebhookController::class, 'exotel'])->name('webhooks.exotel');
     Route::post('/plivo', [WebhookController::class, 'plivo'])->name('webhooks.plivo');
 });
 

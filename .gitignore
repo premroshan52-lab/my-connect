@@ -47,3 +47,19 @@ Thumbs.db
 # Testing
 coverage/
 .phpunit.result.cache
+
+# Dependencies
+node_modules/
+vendor/
+
+# Build files
+dist/
+
+# Laravel
+backend/storage/logs/*
+backend/storage/app/private/
+backend/bootstrap/cache/*.php
+
+# IDE
+.vscode/
+.idea/

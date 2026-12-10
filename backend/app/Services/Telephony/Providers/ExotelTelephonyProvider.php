@@ -45,6 +45,10 @@ class ExotelTelephonyProvider implements TelephonyProviderInterface
 
         $endpoint = sprintf('https://%s/v1/Accounts/%s/Calls/connect.json', $subdomain, $sid);
 
+        $baseWebhookUrl = rtrim((string) (config('telephony.webhook_base_url') ?: config('app.url')), '/');
+        $webhookSecret = $creds['webhook_secret'] ?? config('telephony.exotel.webhook_secret');
+        $statusCallback = $baseWebhookUrl . '/api/webhooks/exotel' . ($webhookSecret ? '?token=' . urlencode((string) $webhookSecret) : '');
+
         $response = Http::withBasicAuth($apiKey, $apiToken)
             ->asForm()
             ->timeout(15)
@@ -52,8 +56,8 @@ class ExotelTelephonyProvider implements TelephonyProviderInterface
                 'From' => $call->user?->phone ?? $fromDid,
                 'To' => $toNumber,
                 'CallerId' => $fromDid,
-                'Record' => 'true',
-                'StatusCallback' => route('webhooks.exotel'),
+                'Record' => config('telephony.recording_enabled', false) ? 'true' : 'false',
+                'StatusCallback' => $statusCallback,
                 'CustomField' => (string) $call->id,
             ]);
 

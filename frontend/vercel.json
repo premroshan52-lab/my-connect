@@ -16,15 +16,15 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://myconnect-api.onrender.com/api/:path*"
+      "destination": "https://bunkbed-customs-stress.ngrok-free.dev/api/:path*"
     },
     {
       "source": "/sanctum/:path*",
-      "destination": "https://myconnect-api.onrender.com/sanctum/:path*"
+      "destination": "https://bunkbed-customs-stress.ngrok-free.dev/sanctum/:path*"
     },
     {
       "source": "/broadcasting/:path*",
-      "destination": "https://myconnect-api.onrender.com/broadcasting/:path*"
+      "destination": "https://bunkbed-customs-stress.ngrok-free.dev/broadcasting/:path*"
     },
     {
       "source": "/(.*)",
