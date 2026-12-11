@@ -32,9 +32,7 @@ Route::prefix('webhooks')->group(function () {
     Route::post('/plivo', [WebhookController::class, 'plivo'])->name('webhooks.plivo');
 });
 
-// Signed private streaming routes
-Route::get('/v1/recordings/{recording}/stream', [RecordingController::class, 'stream'])
-    ->name('recordings.stream');
+// Signed private export download route
 Route::get('/v1/reports/exports/{export}/download', [ReportController::class, 'downloadExport'])
     ->name('reports.download');
 
@@ -131,6 +129,8 @@ Route::prefix('v1')->group(function () {
             Route::get('/recordings/{recording}/status', [RecordingController::class, 'status']);
             Route::get('/recordings/{recording}/playback', [RecordingController::class, 'playback']);
             Route::get('/recordings/{recording}/download', [RecordingController::class, 'download']);
+            Route::get('/recordings/{recording}/stream', [RecordingController::class, 'stream'])
+                ->name('recordings.stream');
             Route::delete('/recordings/{recording}', [RecordingController::class, 'destroy']);
         });
 

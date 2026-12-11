@@ -103,6 +103,14 @@ class DownloadCallRecordingJob implements ShouldQueue
 
         Storage::disk($disk)->put($storageKey, $body, ['visibility' => 'private']);
 
+        if (config("filesystems.disks.{$disk}.driver") === 'local') {
+            $fullPath = Storage::disk($disk)->path($storageKey);
+            @chmod(dirname($fullPath), 0775);
+            @chmod($fullPath, 0644);
+            @chown($fullPath, 'www-data');
+            @chgrp($fullPath, 'www-data');
+        }
+
         $retentionDays = max(1, (int) config('telephony.recording_retention_days', 30));
 
         $recording->update([

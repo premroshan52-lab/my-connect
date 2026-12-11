@@ -349,4 +349,93 @@ class RecordingSecurityAndQueueTest extends TestCase
         $this->assertEquals('no_answer', $missedCall->fresh()->status);
         $this->assertEquals(0, $missedCall->fresh()->duration_seconds);
     }
+
+    public function test_authenticated_streaming_range_headers_signature_validation_and_deletion(): void
+    {
+        Storage::fake('local');
+        Config::set('telephony.recording_disk', 'local');
+
+        $fakeMp3 = "ID3\x03\x00\x00\x00\x00\x00\x00" . str_repeat("\xFF\xFB\x90\x00", 100);
+        $storageKey = "recordings/{$this->org->id}/{$this->branchA->id}/999.mp3";
+        Storage::disk('local')->put($storageKey, $fakeMp3);
+
+        $call = Call::create([
+            'organization_id' => $this->org->id,
+            'branch_id' => $this->branchA->id,
+            'user_id' => $this->employeeA->id,
+            'provider_call_id' => 'EXO-STREAM-999',
+            'direction' => 'outbound',
+            'from_number' => '08047360200',
+            'to_number' => '+918838995830',
+            'status' => 'completed',
+            'duration_seconds' => 14,
+            'recording_status' => 'available',
+            'is_simulated' => false,
+        ]);
+
+        $recording = CallRecording::create([
+            'call_id' => $call->id,
+            'organization_id' => $this->org->id,
+            'branch_id' => $this->branchA->id,
+            'provider' => 'exotel',
+            'provider_recording_id' => 'REC-999',
+            'storage_disk' => 'local',
+            'storage_key' => $storageKey,
+            'duration_seconds' => 14,
+            'file_size' => strlen($fakeMp3),
+            'mime_type' => 'audio/mpeg',
+            'status' => 'available',
+            'recorded_at' => now(),
+            'expires_at' => now()->addDays(30),
+        ]);
+
+        $pb = $this->actingAs($this->superAdmin)->getJson("/api/v1/recordings/{$recording->id}/playback");
+        $pb->assertStatus(200);
+        $playbackUrl = $pb->json('data.playback_url');
+
+        $dl = $this->actingAs($this->superAdmin)->getJson("/api/v1/recordings/{$recording->id}/download");
+        $dl->assertStatus(200);
+        $downloadUrl = $dl->json('data.download_url');
+
+        // Unauthenticated request to signed stream URL MUST fail (401)
+        \Illuminate\Support\Facades\Auth::guard('web')->logout();
+        $this->app['auth']->forgetGuards();
+        $this->getJson($playbackUrl)->assertStatus(401);
+
+        // Employee & Cross-branch Admin MUST fail (403)
+        $this->actingAs($this->employeeA)->getJson($playbackUrl)->assertStatus(403);
+        $this->actingAs($this->branchAdminB)->getJson($playbackUrl)->assertStatus(403);
+
+        // Tampered signature MUST fail (403)
+        $this->actingAs($this->superAdmin)->getJson($playbackUrl . 'tampered')->assertStatus(403);
+
+        // Valid authorized playback -> 200, inline, audio/mpeg, Accept-Ranges, private cache
+        $res200 = $this->actingAs($this->superAdmin)->get($playbackUrl);
+        $res200->assertStatus(200);
+        $this->assertStringContainsString('audio/mpeg', (string) $res200->headers->get('Content-Type'));
+        $this->assertStringContainsString('inline', (string) $res200->headers->get('Content-Disposition'));
+        $this->assertEquals('bytes', $res200->headers->get('Accept-Ranges'));
+        $this->assertStringContainsString('no-store', (string) $res200->headers->get('Cache-Control'));
+
+        // HTTP Range -> 206 Partial Content
+        $res206 = $this->actingAs($this->superAdmin)->get($playbackUrl, ['Range' => 'bytes=0-49']);
+        $res206->assertStatus(206);
+        $this->assertStringStartsWith('bytes 0-49/', (string) $res206->headers->get('Content-Range'));
+
+        // Out-of-bounds Range -> 416
+        $this->actingAs($this->superAdmin)->get($playbackUrl, ['Range' => 'bytes=999999-'])->assertStatus(416);
+
+        // Download -> 200, attachment
+        $resDl = $this->actingAs($this->superAdmin)->get($downloadUrl);
+        $resDl->assertStatus(200);
+        $this->assertStringContainsString('attachment', (string) $resDl->headers->get('Content-Disposition'));
+
+        // Missing file -> 404
+        Storage::disk('local')->delete($storageKey);
+        $this->actingAs($this->superAdmin)->get($playbackUrl)->assertStatus(404);
+
+        // Deleted recording -> 404
+        $this->actingAs($this->superAdmin)->deleteJson("/api/v1/recordings/{$recording->id}")->assertStatus(200);
+        $this->actingAs($this->superAdmin)->get($playbackUrl)->assertStatus(404);
+    }
 }

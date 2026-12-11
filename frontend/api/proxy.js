@@ -1,3 +1,5 @@
+import { Readable } from 'node:stream'
+
 export const config = {
   api: {
     bodyParser: false,
@@ -7,6 +9,28 @@ export const config = {
 const BACKEND_ORIGIN = (
   process.env.BACKEND_PROXY_URL || 'https://bunkbed-customs-stress.ngrok-free.dev'
 ).replace(/\/$/, '')
+
+const ALLOWED_PATH_PREFIXES = ['/api/', '/sanctum/', '/broadcasting/']
+
+function isAllowedTargetPath(targetPath) {
+  if (!targetPath || typeof targetPath !== 'string') return false
+  if (targetPath.includes('://') || targetPath.includes('..') || targetPath.includes('\\')) {
+    return false
+  }
+  return ALLOWED_PATH_PREFIXES.some((prefix) => targetPath.startsWith(prefix))
+}
+
+function extractRawQueryWithoutInternalParams(rawUrl) {
+  const qIndex = rawUrl.indexOf('?')
+  if (qIndex === -1) return ''
+  const rawQuery = rawUrl.slice(qIndex + 1)
+  if (!rawQuery) return ''
+  // Preserve exact parameter order & encoding for Laravel signed URLs
+  return rawQuery
+    .split('&')
+    .filter((part) => part.length > 0 && !part.startsWith('__path='))
+    .join('&')
+}
 
 async function readRawBody(req) {
   if (req.method === 'GET' || req.method === 'HEAD') return undefined
@@ -18,12 +42,24 @@ async function readRawBody(req) {
 }
 
 export default async function handler(req, res) {
+  const abortController = new AbortController()
+  const onClose = () => abortController.abort()
+  req.on('close', onClose)
+
   try {
     const incomingUrl = new URL(req.url, `https://${req.headers.host || 'localhost'}`)
     const targetPath = incomingUrl.searchParams.get('__path') || incomingUrl.pathname
-    incomingUrl.searchParams.delete('__path')
-    const queryString = incomingUrl.searchParams.toString()
-    const targetUrl = `${BACKEND_ORIGIN}${targetPath}${queryString ? `?${queryString}` : ''}`
+
+    if (!isAllowedTargetPath(targetPath)) {
+      res.status(400).json({
+        success: false,
+        message: 'Invalid proxy target path.',
+      })
+      return
+    }
+
+    const rawQuery = extractRawQueryWithoutInternalParams(req.url)
+    const targetUrl = `${BACKEND_ORIGIN}${targetPath}${rawQuery ? `?${rawQuery}` : ''}`
 
     const forwardHeaders = new Headers()
     const passthrough = [
@@ -32,7 +68,9 @@ export default async function handler(req, res) {
       'authorization',
       'content-type',
       'cookie',
+      'if-range',
       'origin',
+      'range',
       'referer',
       'user-agent',
       'x-requested-with',
@@ -58,6 +96,7 @@ export default async function handler(req, res) {
       headers: forwardHeaders,
       body,
       redirect: 'manual',
+      signal: abortController.signal,
     })
 
     // Forward all Set-Cookie headers as host-only cookies on the Vercel origin
@@ -73,22 +112,47 @@ export default async function handler(req, res) {
       res.setHeader('Set-Cookie', rewrittenCookies)
     }
 
-    const contentType = upstream.headers.get('content-type')
-    if (contentType) res.setHeader('Content-Type', contentType)
+    const responseHeaders = [
+      'content-type',
+      'content-disposition',
+      'content-range',
+      'accept-ranges',
+      'content-length',
+      'cache-control',
+      'etag',
+      'last-modified',
+    ]
 
-    const contentDisposition = upstream.headers.get('content-disposition')
-    if (contentDisposition) res.setHeader('Content-Disposition', contentDisposition)
+    for (const headerName of responseHeaders) {
+      const value = upstream.headers.get(headerName)
+      if (value) {
+        res.setHeader(headerName, value)
+      }
+    }
 
-    const cacheControl = upstream.headers.get('cache-control')
-    if (cacheControl) res.setHeader('Cache-Control', cacheControl)
+    res.status(upstream.status)
 
-    const buffer = Buffer.from(await upstream.arrayBuffer())
-    res.status(upstream.status).send(buffer)
+    if (req.method === 'HEAD' || !upstream.body) {
+      res.end()
+      return
+    }
+
+    const nodeStream = Readable.fromWeb(upstream.body)
+    nodeStream.on('error', () => {
+      if (!res.writableEnded) res.end()
+    })
+    nodeStream.pipe(res)
   } catch (error) {
+    if (abortController.signal.aborted) {
+      if (!res.writableEnded) res.end()
+      return
+    }
     res.status(502).json({
       success: false,
       message: 'Unable to reach backend proxy target.',
       errors: { proxy: [error instanceof Error ? error.message : 'Upstream error'] },
     })
+  } finally {
+    req.off('close', onClose)
   }
 }

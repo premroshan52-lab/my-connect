@@ -30,15 +30,32 @@ export function CallsAndRecordingsPage() {
   const { visibleCalls, selectedBranchFilter, permissions, startOutboundCall } =
     useAppStore()
   const [selectedCall, setSelectedCall] = useState<CallRecord | null>(null)
-  const [isPlaying, setIsPlaying] = useState(false)
+  const [playerStatus, setPlayerStatus] = useState<
+    'idle' | 'loading' | 'playing' | 'paused' | 'buffering' | 'ended' | 'error'
+  >('idle')
   const [playbackUrl, setPlaybackUrl] = useState<string | null>(null)
-  const [recordingLoading, setRecordingLoading] = useState(false)
   const [recordingError, setRecordingError] = useState<string | null>(null)
+  const [downloadError, setDownloadError] = useState<string | null>(null)
+  const [downloading, setDownloading] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
   const [audioDuration, setAudioDuration] = useState(0)
   const [volume, setVolume] = useState(1)
   const [playbackRate, setPlaybackRate] = useState(1)
   const audioRef = useRef<HTMLAudioElement | null>(null)
+
+  const cleanupAudio = useCallback(() => {
+    const el = audioRef.current
+    if (el) {
+      el.pause()
+      el.removeAttribute('src')
+      el.load()
+    }
+    setPlayerStatus('idle')
+    setPlaybackUrl(null)
+    setCurrentTime(0)
+  }, [])
+
+  useEffect(() => () => cleanupAudio(), [cleanupAudio])
 
   const [serverCalls, setServerCalls] = useState<CallRecord[]>([])
   const [serverLoading, setServerLoading] = useState<boolean>(isBackendConfigured)
@@ -97,41 +114,51 @@ export function CallsAndRecordingsPage() {
   const displayedCalls = isBackendConfigured ? serverCalls : visibleCalls
 
   const openCallDetails = async (call: CallRecord) => {
+    cleanupAudio()
     setSelectedCall(call)
-    setIsPlaying(false)
-    setPlaybackUrl(null)
     setRecordingError(null)
-    setCurrentTime(0)
+    setDownloadError(null)
     setAudioDuration(call.recordingDurationSec ?? call.durationSec ?? 0)
     if (isBackendConfigured && permissions.canAccessRecordings && call.recordingId && call.hasRecording) {
-      setRecordingLoading(true)
+      setPlayerStatus('loading')
       try {
         const url = await recordingService.getPlaybackUrl(call.recordingId)
         setPlaybackUrl(url)
+        setPlayerStatus('paused')
       } catch {
         setRecordingError('Unable to load signed audio stream.')
-      } finally {
-        setRecordingLoading(false)
+        setPlayerStatus('error')
       }
     }
   }
 
-  const handleTogglePlay = () => {
+  const handleTogglePlay = async () => {
     const el = audioRef.current
     if (!el) return
     if (el.paused) {
-      void el.play()
+      try {
+        setRecordingError(null)
+        await el.play()
+      } catch {
+        setRecordingError('Audio playback failed. Click Retry to refresh stream.')
+        setPlayerStatus('error')
+      }
     } else {
       el.pause()
     }
   }
 
   const handleDownloadRecording = async (recordingId: string) => {
+    setDownloading(true)
+    setDownloadError(null)
     try {
-      const url = await recordingService.getDownloadUrl(recordingId)
-      window.open(url, '_blank', 'noopener,noreferrer')
-    } catch {
-      toast.error('Unable to generate download link.')
+      await recordingService.downloadFile(recordingId, `recording-${recordingId}.mp3`)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to download recording.'
+      setDownloadError(msg)
+      toast.error(msg)
+    } finally {
+      setDownloading(false)
     }
   }
 
@@ -140,10 +167,10 @@ export function CallsAndRecordingsPage() {
     try {
       await recordingService.deleteRecording(call.recordingId)
       toast.success('Recording deleted')
+      cleanupAudio()
       setSelectedCall((prev) =>
         prev ? { ...prev, hasRecording: false, recordingStatus: 'deleted' } : null,
       )
-      setPlaybackUrl(null)
       void fetchCallHistory()
     } catch {
       toast.error('Unable to delete recording.')
@@ -492,8 +519,8 @@ export function CallsAndRecordingsPage() {
       <SlideDrawer
         open={Boolean(selectedCall)}
         onClose={() => {
+          cleanupAudio()
           setSelectedCall(null)
-          setIsPlaying(false)
         }}
         title={selectedCall ? `Call ${selectedCall.callRef}` : ''}
         subtitle={
@@ -531,9 +558,14 @@ export function CallsAndRecordingsPage() {
                 <div className="space-y-3 rounded-2xl border bg-surface-muted/40 p-4">
                   <div className="flex items-center justify-between gap-2">
                     <div>
-                      <p className="text-xs font-semibold text-foreground">
-                        Call Recording
-                      </p>
+                      <div className="flex items-center gap-2">
+                        <p className="text-xs font-semibold text-foreground">
+                          Call Recording
+                        </p>
+                        <span className="rounded-full bg-surface px-2 py-0.5 text-[10px] font-medium text-muted-foreground capitalize">
+                          {playerStatus === 'ended' ? 'Completed' : playerStatus}
+                        </span>
+                      </div>
                       <p className="font-mono text-[10px] text-muted-foreground tabular-nums">
                         {formatDuration(Math.floor(currentTime))} /{' '}
                         {formatDuration(Math.floor(audioDuration || selectedCall.recordingDurationSec || selectedCall.durationSec))}
@@ -542,20 +574,21 @@ export function CallsAndRecordingsPage() {
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        disabled={!playbackUrl || recordingLoading}
-                        onClick={handleTogglePlay}
+                        disabled={!playbackUrl || playerStatus === 'loading'}
+                        onClick={() => void handleTogglePlay()}
                         className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-primary px-3 text-xs font-semibold text-primary-foreground disabled:opacity-50"
                       >
-                        {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                        {isPlaying ? 'Pause' : 'Play'}
+                        {playerStatus === 'playing' ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                        {playerStatus === 'playing' ? 'Pause' : playerStatus === 'ended' ? 'Replay' : 'Play'}
                       </button>
                       {selectedCall.recordingId && (
                         <>
                           <button
                             type="button"
+                            disabled={downloading}
                             onClick={() => void handleDownloadRecording(selectedCall.recordingId!)}
                             aria-label="Download recording"
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-xl border bg-surface text-foreground hover:bg-surface-muted"
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-xl border bg-surface text-foreground hover:bg-surface-muted disabled:opacity-50"
                           >
                             <Download className="h-3.5 w-3.5" />
                           </button>
@@ -572,11 +605,26 @@ export function CallsAndRecordingsPage() {
                     </div>
                   </div>
 
-                  {recordingLoading && (
+                  {playerStatus === 'loading' && (
                     <p className="text-xs text-muted-foreground">Loading secure audio stream...</p>
                   )}
+                  {playerStatus === 'buffering' && (
+                    <p className="text-xs text-muted-foreground">Buffering audio...</p>
+                  )}
                   {recordingError && (
-                    <p className="text-xs text-danger">{recordingError}</p>
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-danger/30 bg-danger-surface/50 px-3 py-2 text-xs text-danger-foreground">
+                      <span>{recordingError}</span>
+                      <button
+                        type="button"
+                        onClick={() => void openCallDetails(selectedCall)}
+                        className="font-semibold underline"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+                  {downloadError && (
+                    <p className="text-xs text-danger">{downloadError}</p>
                   )}
 
                   {playbackUrl && (
@@ -585,9 +633,19 @@ export function CallsAndRecordingsPage() {
                         ref={audioRef}
                         src={playbackUrl}
                         preload="metadata"
-                        onPlay={() => setIsPlaying(true)}
-                        onPause={() => setIsPlaying(false)}
-                        onEnded={() => setIsPlaying(false)}
+                        onPlay={() => setPlayerStatus('playing')}
+                        onPause={() =>
+                          setPlayerStatus((prev) => (prev === 'ended' ? 'ended' : 'paused'))
+                        }
+                        onWaiting={() => setPlayerStatus('buffering')}
+                        onCanPlay={() =>
+                          setPlayerStatus((prev) => (prev === 'buffering' ? 'playing' : prev))
+                        }
+                        onEnded={() => setPlayerStatus('ended')}
+                        onError={() => {
+                          setRecordingError('Unable to stream audio recording. Please retry.')
+                          setPlayerStatus('error')
+                        }}
                         onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
                         onLoadedMetadata={(e) => {
                           if (Number.isFinite(e.currentTarget.duration)) {
@@ -641,6 +699,7 @@ export function CallsAndRecordingsPage() {
                             }}
                             className="h-7 rounded-lg border bg-surface px-1.5 text-[11px] text-foreground"
                           >
+                            <option value={0.5}>0.5x</option>
                             <option value={0.75}>0.75x</option>
                             <option value={1}>1x</option>
                             <option value={1.25}>1.25x</option>
@@ -656,11 +715,15 @@ export function CallsAndRecordingsPage() {
                 <p className="text-xs text-muted-foreground">
                   {selectedCall.recordingStatus === 'processing'
                     ? 'Recording is being processed and will appear shortly.'
-                    : selectedCall.recordingStatus === 'failed'
-                      ? 'Recording processing failed for this call.'
-                      : selectedCall.recordingStatus === 'expired'
-                        ? 'Recording has expired per retention policy.'
-                        : 'No audio recording captured for this call.'}
+                    : selectedCall.recordingStatus === 'pending'
+                      ? 'Recording is pending from provider.'
+                      : selectedCall.recordingStatus === 'failed'
+                        ? 'Recording processing failed for this call.'
+                        : selectedCall.recordingStatus === 'expired'
+                          ? 'Recording has expired per retention policy.'
+                          : selectedCall.recordingStatus === 'deleted'
+                            ? 'Recording has been deleted.'
+                            : 'No audio recording captured for this call.'}
                 </p>
               )
             ) : (

@@ -9,7 +9,9 @@ use App\Services\Audit\AuditService;
 use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Storage;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class RecordingController extends Controller
@@ -149,17 +151,48 @@ class RecordingController extends Controller
         return ApiResponse::success(null, 'Recording deleted');
     }
 
-    public function stream(Request $request, CallRecording $recording): StreamedResponse
+    public function stream(Request $request, CallRecording $recording): BinaryFileResponse|StreamedResponse|Response
     {
+        $mode = $request->query('mode') === 'download' ? 'download' : 'playback';
+        $this->authorize($mode === 'download' ? 'download' : 'view', $recording);
+
         abort_unless($request->hasValidSignature(false), 403, 'Invalid or expired recording signature.');
-        if ($request->user()) {
-            $this->authorize('view', $recording);
+
+        if ($recording->status === 'expired') {
+            abort(410, 'Recording has expired per retention policy.');
         }
 
-        abort_unless($recording->status === 'available', 404, 'Recording is not available.');
+        if ($recording->status === 'deleted') {
+            abort(404, 'Recording has been deleted.');
+        }
+
+        abort_unless($recording->status === 'available', 409, "Recording is currently {$recording->status}.");
 
         $disk = $recording->storage_disk ?: 'local';
         abort_unless($recording->storage_key && Storage::disk($disk)->exists($recording->storage_key), 404, 'Recording file missing.');
+
+        $rangeHeader = (string) $request->header('Range', '');
+        if ($rangeHeader !== '' && preg_match('/bytes=(\d+)-(\d*)/i', $rangeHeader, $m)) {
+            $start = (int) $m[1];
+            $fileSize = (int) ($recording->file_size ?: Storage::disk($disk)->size($recording->storage_key));
+            if ($fileSize > 0 && $start >= $fileSize) {
+                return response('', 416, [
+                    'Content-Range' => "bytes */{$fileSize}",
+                    'Accept-Ranges' => 'bytes',
+                    'Cache-Control' => 'private, no-store, max-age=0',
+                ]);
+            }
+        }
+
+        if ($rangeHeader === '' || str_starts_with($rangeHeader, 'bytes=0-')) {
+            $this->audit->log(
+                $request->user(),
+                $mode === 'download' ? 'recording.downloaded' : 'recording.streamed',
+                $recording,
+                ['call_id' => $recording->call_id],
+                $request
+            );
+        }
 
         $mime = $recording->mime_type ?: 'audio/mpeg';
         $ext = match ($mime) {
@@ -169,21 +202,28 @@ class RecordingController extends Controller
             default => 'mp3',
         };
         $filename = "recording-{$recording->id}.{$ext}";
+        $disposition = $mode === 'download'
+            ? "attachment; filename=\"{$filename}\""
+            : "inline; filename=\"{$filename}\"";
 
-        $mode = $request->query('mode', 'playback');
-        if ($mode === 'download') {
-            return Storage::disk($disk)->download($recording->storage_key, $filename, [
-                'Content-Type' => $mime,
-                'Cache-Control' => 'private, no-store, max-age=0',
-                'X-Content-Type-Options' => 'nosniff',
-            ]);
-        }
-
-        return Storage::disk($disk)->response($recording->storage_key, $filename, [
+        $headers = [
             'Content-Type' => $mime,
+            'Content-Disposition' => $disposition,
             'Accept-Ranges' => 'bytes',
             'Cache-Control' => 'private, no-store, max-age=0',
+            'Pragma' => 'no-cache',
             'X-Content-Type-Options' => 'nosniff',
-        ]);
+        ];
+
+        // Use BinaryFileResponse for local private storage so HTTP Range / 206 / 416 / HEAD work natively
+        if (config("filesystems.disks.{$disk}.driver") === 'local') {
+            return response()->file(Storage::disk($disk)->path($recording->storage_key), $headers);
+        }
+
+        if ($mode === 'download') {
+            return Storage::disk($disk)->download($recording->storage_key, $filename, $headers);
+        }
+
+        return Storage::disk($disk)->response($recording->storage_key, $filename, $headers);
     }
 }
