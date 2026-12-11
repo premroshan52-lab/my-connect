@@ -73,6 +73,27 @@ const OUTCOMES: {
     icon: PhoneOff,
     tone: 'border-danger/30 bg-danger-surface/40 text-danger-foreground',
   },
+  {
+    id: 'customer_support',
+    label: 'Customer Support',
+    hint: 'Inbound assistance',
+    icon: Sparkles,
+    tone: 'border-primary/40 bg-accent-surface/60 text-accent-foreground',
+  },
+  {
+    id: 'resolved',
+    label: 'Resolved',
+    hint: 'Issue closed',
+    icon: BadgeCheck,
+    tone: 'border-success/40 bg-success-surface/70 text-success-foreground',
+  },
+  {
+    id: 'complaint',
+    label: 'Complaint',
+    hint: 'Escalation logged',
+    icon: ThumbsDown,
+    tone: 'border-warning/40 bg-warning-surface/70 text-warning-foreground',
+  },
 ]
 
 export function DispositionPanel() {

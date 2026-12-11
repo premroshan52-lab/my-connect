@@ -27,10 +27,16 @@ export type CallOutcome =
   | 'busy'
   | 'wrong_number'
   | 'do_not_call'
+  | 'customer_support'
+  | 'complaint'
+  | 'resolved'
+  | 'other'
 
 export type SoftphoneState =
   | 'idle'
   | 'initiated'
+  | 'queued'
+  | 'routing'
   | 'connecting'
   | 'agent_ringing'
   | 'agent_answered'

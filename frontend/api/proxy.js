@@ -1,4 +1,5 @@
 import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 
 export const config = {
   api: {
@@ -43,8 +44,12 @@ async function readRawBody(req) {
 
 export default async function handler(req, res) {
   const abortController = new AbortController()
-  const onClose = () => abortController.abort()
-  req.on('close', onClose)
+  const onResClose = () => {
+    if (!res.writableFinished) {
+      abortController.abort()
+    }
+  }
+  res.on('close', onResClose)
 
   try {
     const incomingUrl = new URL(req.url, `https://${req.headers.host || 'localhost'}`)
@@ -112,16 +117,20 @@ export default async function handler(req, res) {
       res.setHeader('Set-Cookie', rewrittenCookies)
     }
 
+    const hasUpstreamEncoding = Boolean(upstream.headers.get('content-encoding'))
     const responseHeaders = [
       'content-type',
       'content-disposition',
       'content-range',
       'accept-ranges',
-      'content-length',
       'cache-control',
       'etag',
       'last-modified',
     ]
+
+    if (!hasUpstreamEncoding) {
+      responseHeaders.push('content-length')
+    }
 
     for (const headerName of responseHeaders) {
       const value = upstream.headers.get(headerName)
@@ -132,27 +141,44 @@ export default async function handler(req, res) {
 
     res.status(upstream.status)
 
-    if (req.method === 'HEAD' || !upstream.body) {
+    if (req.method === 'HEAD' || upstream.status === 204 || upstream.status === 304 || !upstream.body) {
       res.end()
       return
     }
 
-    const nodeStream = Readable.fromWeb(upstream.body)
-    nodeStream.on('error', () => {
-      if (!res.writableEnded) res.end()
-    })
-    nodeStream.pipe(res)
+    const contentType = (upstream.headers.get('content-type') || '').toLowerCase()
+    const isBinaryStream =
+      upstream.status === 206 ||
+      contentType.startsWith('audio/') ||
+      contentType.startsWith('video/') ||
+      contentType.includes('application/octet-stream')
+
+    if (isBinaryStream) {
+      // Await stream completion so Vercel serverless does not close before piping finishes
+      await pipeline(Readable.fromWeb(upstream.body), res)
+      return
+    }
+
+    const payload = Buffer.from(await upstream.arrayBuffer())
+    if (!res.headersSent || !hasUpstreamEncoding) {
+      res.setHeader('content-length', String(payload.length))
+    }
+    res.send(payload)
   } catch (error) {
     if (abortController.signal.aborted) {
       if (!res.writableEnded) res.end()
       return
     }
-    res.status(502).json({
-      success: false,
-      message: 'Unable to reach backend proxy target.',
-      errors: { proxy: [error instanceof Error ? error.message : 'Upstream error'] },
-    })
+    if (!res.headersSent) {
+      res.status(502).json({
+        success: false,
+        message: 'Unable to reach backend proxy target.',
+        errors: { proxy: [error instanceof Error ? error.message : 'Upstream error'] },
+      })
+    } else if (!res.writableEnded) {
+      res.end()
+    }
   } finally {
-    req.off('close', onClose)
+    res.off('close', onResClose)
   }
 }

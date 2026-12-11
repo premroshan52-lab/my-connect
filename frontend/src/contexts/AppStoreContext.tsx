@@ -64,12 +64,18 @@ interface AppStoreState {
   incomingCall: {
     callId: string
     backendCallId?: string
+    customerId?: string
     leadId?: string
     customerName: string
     company?: string
     phone: string
     branchId: string
+    branchName?: string
     extension: string
+    status?: string
+    routingStrategy?: string
+    agentName?: string
+    isSimulated?: boolean
   } | null
   pendingDispositionCall: ActiveCallSession | null
   selectedLeadForDrawer: Lead | null
@@ -108,6 +114,7 @@ interface AppStoreContextValue extends AppStoreState {
   triggerSimulatedIncomingCall: () => Promise<void>
   answerIncomingCall: () => Promise<void>
   declineIncomingCall: () => Promise<void>
+  dismissIncomingCall: () => void
   toggleMuteCall: () => void
   toggleHoldCall: () => Promise<void>
   transferCall: (targetExtension: string) => Promise<void>
@@ -361,6 +368,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         phone: string
         branchId: string
         extension: string
+        isSimulated?: boolean
       }) => {
         setIncomingCall({
           callId: payload.callRef,
@@ -371,7 +379,174 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           phone: payload.phone,
           branchId: payload.branchId,
           extension: payload.extension,
+          status: 'ringing',
+          isSimulated: payload.isSimulated ?? true,
         })
+      })
+      .listen('.IncomingCallReceived', (payload: {
+        callId: string
+        callRef: string
+        customerId?: string
+        leadId?: string
+        customerName: string
+        company?: string
+        phone: string
+        branchId: string
+        branchName?: string
+        extension: string
+        status?: string
+        routingStrategy?: string
+        agentName?: string
+        isSimulated?: boolean
+      }) => {
+        setIncomingCall({
+          callId: payload.callRef,
+          backendCallId: payload.callId,
+          customerId: payload.customerId,
+          leadId: payload.leadId,
+          customerName: payload.customerName,
+          company: payload.company,
+          phone: payload.phone,
+          branchId: payload.branchId,
+          branchName: payload.branchName,
+          extension: payload.extension,
+          status: payload.status ?? 'routing',
+          routingStrategy: payload.routingStrategy,
+          agentName: payload.agentName,
+          isSimulated: payload.isSimulated ?? false,
+        })
+      })
+      .listen('.IncomingCallAssigned', (payload: {
+        callId: string
+        callRef: string
+        customerId?: string
+        leadId?: string
+        customerName: string
+        company?: string
+        phone: string
+        branchId: string
+        branchName?: string
+        extension: string
+        status?: string
+        routingStrategy?: string
+        agentName?: string
+        isSimulated?: boolean
+      }) => {
+        setIncomingCall({
+          callId: payload.callRef,
+          backendCallId: payload.callId,
+          customerId: payload.customerId,
+          leadId: payload.leadId,
+          customerName: payload.customerName,
+          company: payload.company,
+          phone: payload.phone,
+          branchId: payload.branchId,
+          branchName: payload.branchName,
+          extension: payload.extension,
+          status: payload.status ?? 'routing',
+          routingStrategy: payload.routingStrategy,
+          agentName: payload.agentName,
+          isSimulated: payload.isSimulated ?? false,
+        })
+      })
+      .listen('.IncomingCallRinging', (payload: { callId: string; status?: string }) => {
+        setIncomingCall((prev) =>
+          prev && prev.backendCallId === String(payload.callId)
+            ? { ...prev, status: payload.status ?? 'ringing' }
+            : prev,
+        )
+      })
+      .listen('.IncomingCallConnected', (payload: {
+        callId: string
+        callRef: string
+        leadId?: string
+        customerName: string
+        company?: string
+        phone: string
+        branchId: string
+        extension: string
+        answeredAt?: string
+        isSimulated?: boolean
+      }) => {
+        setIncomingCall(null)
+        setActiveCall({
+          callId: payload.callRef,
+          backendCallId: payload.callId,
+          leadId: payload.leadId,
+          customerName: payload.customerName,
+          company: payload.company,
+          phone: payload.phone,
+          direction: 'inbound',
+          branchId: payload.branchId,
+          extension: payload.extension,
+          state: 'connected',
+          startedAtMs: payload.answeredAt ? Date.parse(payload.answeredAt) : Date.now(),
+          elapsedSec: 0,
+          muted: false,
+          onHold: false,
+          draftNotes: '',
+        })
+      })
+      .listen('.IncomingCallMissed', (payload: { callId: string; customerName?: string }) => {
+        setIncomingCall((prev) =>
+          prev && prev.backendCallId === String(payload.callId) ? null : prev,
+        )
+        setActiveCall((prev) =>
+          prev && prev.backendCallId === String(payload.callId) ? null : prev,
+        )
+        toast.warning(`Missed incoming call from ${payload.customerName ?? 'caller'} — callback follow-up created`)
+        void refreshWorkspaceDataRef.current()
+      })
+      .listen('.IncomingCallCompleted', (payload: {
+        callId: string
+        callRef: string
+        leadId?: string
+        customerName?: string
+        company?: string
+        phone?: string
+        branchId?: string
+        extension?: string
+        durationSec?: number
+        isSimulated?: boolean
+      }) => {
+        setIncomingCall((prev) =>
+          prev && prev.backendCallId === String(payload.callId) ? null : prev,
+        )
+        setActiveCall((prev) => {
+          const base: ActiveCallSession | null =
+            prev && prev.backendCallId === String(payload.callId)
+              ? prev
+              : payload.phone
+                ? {
+                    callId: payload.callRef,
+                    backendCallId: payload.callId,
+                    leadId: payload.leadId,
+                    customerName: payload.customerName ?? payload.phone,
+                    company: payload.company,
+                    phone: payload.phone,
+                    direction: 'inbound',
+                    branchId: payload.branchId ?? '',
+                    extension: payload.extension ?? '000',
+                    state: 'disconnected',
+                    startedAtMs: undefined,
+                    elapsedSec: payload.durationSec ?? 0,
+                    muted: false,
+                    onHold: false,
+                    draftNotes: '',
+                  }
+                : null
+
+          if (base) {
+            setPendingDispositionCall((existing) =>
+              existing?.backendCallId === base.backendCallId
+                ? existing
+                : { ...base, state: 'disconnected', elapsedSec: payload.durationSec ?? base.elapsedSec },
+            )
+          }
+
+          return prev && prev.backendCallId === String(payload.callId) ? null : prev
+        })
+        void refreshWorkspaceDataRef.current()
       })
       .listen('.NotificationCreated', () => {
         void notificationService.list().then(setNotifications).catch(() => {})
@@ -659,10 +834,37 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           setActiveRouteState('dashboard')
           return { ok: true }
         } catch (err: unknown) {
-          const axiosErr = err as { response?: { data?: { message?: string } } }
+          const axiosErr = err as {
+            response?: {
+              status?: number
+              data?: { message?: string; errors?: Record<string, string[]> }
+            }
+          }
+          const status = axiosErr.response?.status
+          const serverMsg = axiosErr.response?.data?.message
+          const validationErr = Object.values(axiosErr.response?.data?.errors ?? {})[0]?.[0]
+
+          if (validationErr) {
+            return { ok: false, error: validationErr }
+          }
+          if (serverMsg) {
+            return { ok: false, error: serverMsg }
+          }
+          if (status === 403) {
+            return { ok: false, error: 'This account has been deactivated. Contact your administrator.' }
+          }
+          if (status === 429) {
+            return { ok: false, error: 'Too many sign-in attempts. Please wait a moment and try again.' }
+          }
+          if (status && status >= 500) {
+            return { ok: false, error: 'Authentication service is temporarily unavailable. Please try again.' }
+          }
+          if (!axiosErr.response) {
+            return { ok: false, error: 'Unable to reach the authentication server. Check your connection.' }
+          }
           return {
             ok: false,
-            error: axiosErr.response?.data?.message || 'Invalid credentials or inactive account.',
+            error: 'Invalid email or password.',
           }
         }
       }
@@ -940,6 +1142,10 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     setIncomingCall(null)
     toast.info(`Missed call logged from ${incomingCall.customerName}`)
   }, [incomingCall, refreshWorkspaceData])
+
+  const dismissIncomingCall = useCallback(() => {
+    setIncomingCall(null)
+  }, [])
 
   const toggleMuteCall = useCallback(() => {
     setActiveCall((prev) => (prev ? { ...prev, muted: !prev.muted } : prev))
@@ -1312,6 +1518,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       triggerSimulatedIncomingCall,
       answerIncomingCall,
       declineIncomingCall,
+      dismissIncomingCall,
       toggleMuteCall,
       toggleHoldCall,
       transferCall,
@@ -1374,6 +1581,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       triggerSimulatedIncomingCall,
       answerIncomingCall,
       declineIncomingCall,
+      dismissIncomingCall,
       toggleMuteCall,
       toggleHoldCall,
       transferCall,

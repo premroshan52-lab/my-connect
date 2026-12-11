@@ -18,12 +18,21 @@ export interface AuthUserPayload extends UserAccount {
 export const authService = {
   async login(email: string, password: string, remember = true): Promise<AuthUserPayload> {
     await ensureSanctumCsrfCookie()
-    const { data } = await apiClient.post<ApiEnvelope<{ user: AuthUserPayload }>>('/auth/login', {
-      email,
-      password,
-      remember,
-    })
-    return unwrapData(data).user
+    const { data } = await apiClient.post<ApiEnvelope<{ user?: AuthUserPayload }> | string>(
+      '/auth/login',
+      {
+        email,
+        password,
+        remember,
+      },
+    )
+
+    if (typeof data === 'object' && data !== null && data.data?.user) {
+      return data.data.user
+    }
+
+    // If login returned 2xx with an empty body, verify the authenticated session via /auth/me
+    return await authService.me()
   },
 
   async logout(): Promise<void> {

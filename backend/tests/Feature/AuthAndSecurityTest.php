@@ -113,4 +113,46 @@ class AuthAndSecurityTest extends TestCase
             ->assertStatus(200)
             ->assertJsonPath('data.ttl_seconds', 90);
     }
+
+    public function test_super_admin_proxied_origin_login_returns_non_empty_user_payload_and_persists_session(): void
+    {
+        $origin = 'https://my-connect-smoky.vercel.app';
+        $csrfRes = $this->withHeaders(['Origin' => $origin])
+            ->get('/sanctum/csrf-cookie');
+        $csrfRes->assertStatus(204);
+
+        $xsrfCookie = collect($csrfRes->headers->getCookies())
+            ->first(fn ($c) => $c->getName() === 'XSRF-TOKEN')?->getValue();
+
+        $res = $this->withHeaders([
+            'Origin' => $origin,
+            'X-XSRF-TOKEN' => (string) $xsrfCookie,
+        ])->postJson('/api/v1/auth/login', [
+            'email' => $this->superAdmin->email,
+            'password' => 'Demo@123',
+            'remember' => true,
+        ]);
+
+        $res->assertStatus(200)
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('data.user.id', (string) $this->superAdmin->id)
+            ->assertJsonPath('data.user.role', UserRole::SuperAdmin->value);
+
+        $this->assertNotEmpty($res->getContent());
+
+        $rotatedXsrf = collect($res->headers->getCookies())
+            ->first(fn ($c) => $c->getName() === 'XSRF-TOKEN')?->getValue() ?? $xsrfCookie;
+
+        $this->withHeaders(['Origin' => $origin])
+            ->getJson('/api/v1/auth/me')
+            ->assertStatus(200)
+            ->assertJsonPath('data.user.id', (string) $this->superAdmin->id)
+            ->assertJsonPath('data.user.role', UserRole::SuperAdmin->value);
+
+        $this->withHeaders([
+            'Origin' => $origin,
+            'X-XSRF-TOKEN' => (string) $rotatedXsrf,
+        ])->postJson('/api/v1/auth/logout')
+            ->assertStatus(200);
+    }
 }
