@@ -4,25 +4,12 @@ namespace App\Http\Resources;
 
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
-use Illuminate\Support\Facades\URL;
 
 class CallRecordingResource extends JsonResource
 {
     public function toArray(Request $request): array
     {
-        $playbackUrl = URL::temporarySignedRoute(
-            'recordings.stream',
-            now()->addMinutes(10),
-            ['recording' => $this->id, 'mode' => 'playback'],
-            false
-        );
-
-        $downloadUrl = URL::temporarySignedRoute(
-            'recordings.stream',
-            now()->addMinutes(10),
-            ['recording' => $this->id, 'mode' => 'download'],
-            false
-        );
+        $isAvailable = $this->status === 'available';
 
         return [
             'id' => (string) $this->id,
@@ -41,8 +28,8 @@ class CallRecordingResource extends JsonResource
             'consentReference' => $this->consent_reference,
             'recordedAt' => $this->recorded_at?->toIso8601String(),
             'expiresAt' => $this->expires_at?->toIso8601String(),
-            'playbackUrl' => $this->status === 'available' ? $playbackUrl : null,
-            'downloadUrl' => $this->status === 'available' ? $downloadUrl : null,
+            'playbackUrl' => $isAvailable ? "/api/v1/recordings/{$this->id}/stream" : null,
+            'downloadUrl' => $isAvailable ? "/api/v1/recordings/{$this->id}/download" : null,
         ];
     }
 }

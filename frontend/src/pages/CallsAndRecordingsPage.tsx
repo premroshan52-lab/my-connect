@@ -113,7 +113,7 @@ export function CallsAndRecordingsPage() {
 
   const displayedCalls = isBackendConfigured ? serverCalls : visibleCalls
 
-  const openCallDetails = async (call: CallRecord) => {
+  const openCallDetails = (call: CallRecord) => {
     cleanupAudio()
     setSelectedCall(call)
     setRecordingError(null)
@@ -121,14 +121,7 @@ export function CallsAndRecordingsPage() {
     setAudioDuration(call.recordingDurationSec ?? call.durationSec ?? 0)
     if (isBackendConfigured && permissions.canAccessRecordings && call.recordingId && call.hasRecording) {
       setPlayerStatus('loading')
-      try {
-        const url = await recordingService.getPlaybackUrl(call.recordingId)
-        setPlaybackUrl(url)
-        setPlayerStatus('paused')
-      } catch {
-        setRecordingError('Unable to load signed audio stream.')
-        setPlayerStatus('error')
-      }
+      setPlaybackUrl(recordingService.getStreamUrl(call.recordingId))
     }
   }
 
@@ -639,7 +632,9 @@ export function CallsAndRecordingsPage() {
                         }
                         onWaiting={() => setPlayerStatus('buffering')}
                         onCanPlay={() =>
-                          setPlayerStatus((prev) => (prev === 'buffering' ? 'playing' : prev))
+                          setPlayerStatus((prev) =>
+                            prev === 'loading' ? 'paused' : prev === 'buffering' ? 'playing' : prev,
+                          )
                         }
                         onEnded={() => setPlayerStatus('ended')}
                         onError={() => {

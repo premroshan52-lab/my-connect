@@ -92,37 +92,17 @@ class RecordingController extends Controller
             return ApiResponse::error("Recording is currently {$recording->status}.", null, 409);
         }
 
-        $this->audit->log($request->user(), 'recording.playback_requested', $recording, [
-            'call_id' => $recording->call_id,
-        ], $request);
-
-        $resource = (new CallRecordingResource($recording->load('call')))->toArray($request);
-
         return ApiResponse::success([
-            'playback_url' => $resource['playbackUrl'],
-            'mime_type' => $resource['mimeType'],
-            'expires_in_seconds' => 600,
+            'playback_url' => "/api/v1/recordings/{$recording->id}/stream",
+            'mime_type' => $recording->mime_type ?? 'audio/mpeg',
         ]);
     }
 
-    public function download(Request $request, CallRecording $recording): JsonResponse
+    public function download(Request $request, CallRecording $recording): BinaryFileResponse|StreamedResponse|Response
     {
         $this->authorize('download', $recording);
-        if ($recording->status !== 'available') {
-            return ApiResponse::error("Recording is currently {$recording->status}.", null, 409);
-        }
 
-        $this->audit->log($request->user(), 'recording.download_requested', $recording, [
-            'call_id' => $recording->call_id,
-        ], $request);
-
-        $resource = (new CallRecordingResource($recording->load('call')))->toArray($request);
-
-        return ApiResponse::success([
-            'download_url' => $resource['downloadUrl'],
-            'mime_type' => $resource['mimeType'],
-            'expires_in_seconds' => 600,
-        ]);
+        return $this->serveRecordingResponse($request, $recording, 'download');
     }
 
     public function destroy(Request $request, CallRecording $recording): JsonResponse
@@ -153,11 +133,16 @@ class RecordingController extends Controller
 
     public function stream(Request $request, CallRecording $recording): BinaryFileResponse|StreamedResponse|Response
     {
-        $mode = $request->query('mode') === 'download' ? 'download' : 'playback';
-        $this->authorize($mode === 'download' ? 'download' : 'view', $recording);
+        $this->authorize('view', $recording);
 
-        abort_unless($request->hasValidSignature(false), 403, 'Invalid or expired recording signature.');
+        return $this->serveRecordingResponse($request, $recording, 'playback');
+    }
 
+    private function serveRecordingResponse(
+        Request $request,
+        CallRecording $recording,
+        string $mode,
+    ): BinaryFileResponse|StreamedResponse|Response {
         if ($recording->status === 'expired') {
             abort(410, 'Recording has expired per retention policy.');
         }

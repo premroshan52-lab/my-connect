@@ -197,14 +197,14 @@ class RecordingSecurityAndQueueTest extends TestCase
         $this->actingAs($this->teamLeaderA)->getJson("/api/v1/recordings/{$recording->id}/playback")->assertStatus(403);
         $this->actingAs($this->branchAdminB)->getJson("/api/v1/recordings/{$recording->id}/playback")->assertStatus(403);
 
-        // Super Admin & Branch Admin A authorized + signed stream + audit log
+        // Super Admin & Branch Admin A authorized + direct stream + audit log
         $pb = $this->actingAs($this->superAdmin)->getJson("/api/v1/recordings/{$recording->id}/playback");
         $pb->assertStatus(200);
-        $signedPath = $pb->json('data.playback_url');
-        $this->assertStringStartsWith('/api/v1/recordings/', $signedPath);
+        $streamPath = $pb->json('data.playback_url');
+        $this->assertEquals("/api/v1/recordings/{$recording->id}/stream", $streamPath);
 
-        $this->actingAs($this->superAdmin)->get($signedPath)->assertStatus(200);
-        $this->assertTrue(AuditLog::where('action', 'recording.playback_requested')->where('auditable_id', $recording->id)->exists());
+        $this->actingAs($this->superAdmin)->get($streamPath)->assertStatus(200);
+        $this->assertTrue(AuditLog::where('action', 'recording.streamed')->where('auditable_id', $recording->id)->exists());
 
         // Retention expiry deletes private file
         $recording->update(['expires_at' => now()->subMinute()]);
@@ -389,27 +389,22 @@ class RecordingSecurityAndQueueTest extends TestCase
             'expires_at' => now()->addDays(30),
         ]);
 
-        $pb = $this->actingAs($this->superAdmin)->getJson("/api/v1/recordings/{$recording->id}/playback");
-        $pb->assertStatus(200);
-        $playbackUrl = $pb->json('data.playback_url');
+        $playbackUrl = "/api/v1/recordings/{$recording->id}/stream";
+        $downloadUrl = "/api/v1/recordings/{$recording->id}/download";
 
-        $dl = $this->actingAs($this->superAdmin)->getJson("/api/v1/recordings/{$recording->id}/download");
-        $dl->assertStatus(200);
-        $downloadUrl = $dl->json('data.download_url');
-
-        // Unauthenticated request to signed stream URL MUST fail (401)
-        \Illuminate\Support\Facades\Auth::guard('web')->logout();
-        $this->app['auth']->forgetGuards();
+        // Unauthenticated request to stream & download MUST fail (401)
         $this->getJson($playbackUrl)->assertStatus(401);
+        $this->getJson($downloadUrl)->assertStatus(401);
 
-        // Employee & Cross-branch Admin MUST fail (403)
+        // Employee, Team Leader & Cross-branch Admin MUST fail (403)
         $this->actingAs($this->employeeA)->getJson($playbackUrl)->assertStatus(403);
+        $this->actingAs($this->employeeA)->getJson($downloadUrl)->assertStatus(403);
+        $this->actingAs($this->teamLeaderA)->getJson($playbackUrl)->assertStatus(403);
         $this->actingAs($this->branchAdminB)->getJson($playbackUrl)->assertStatus(403);
+        $this->actingAs($this->branchAdminB)->getJson($downloadUrl)->assertStatus(403);
 
-        // Tampered signature MUST fail (403)
-        $this->actingAs($this->superAdmin)->getJson($playbackUrl . 'tampered')->assertStatus(403);
-
-        // Valid authorized playback -> 200, inline, audio/mpeg, Accept-Ranges, private cache
+        // Valid authorized Branch Admin A & Super Admin playback -> 200, inline, audio/mpeg, Accept-Ranges, private cache
+        $this->actingAs($this->branchAdminA)->get($playbackUrl)->assertStatus(200);
         $res200 = $this->actingAs($this->superAdmin)->get($playbackUrl);
         $res200->assertStatus(200);
         $this->assertStringContainsString('audio/mpeg', (string) $res200->headers->get('Content-Type'));
@@ -425,10 +420,11 @@ class RecordingSecurityAndQueueTest extends TestCase
         // Out-of-bounds Range -> 416
         $this->actingAs($this->superAdmin)->get($playbackUrl, ['Range' => 'bytes=999999-'])->assertStatus(416);
 
-        // Download -> 200, attachment
+        // Direct Download -> 200, attachment, exact bytes
         $resDl = $this->actingAs($this->superAdmin)->get($downloadUrl);
         $resDl->assertStatus(200);
         $this->assertStringContainsString('attachment', (string) $resDl->headers->get('Content-Disposition'));
+        $this->assertStringContainsString('audio/mpeg', (string) $resDl->headers->get('Content-Type'));
 
         // Missing file -> 404
         Storage::disk('local')->delete($storageKey);

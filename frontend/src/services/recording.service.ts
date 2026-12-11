@@ -1,17 +1,12 @@
 import { apiClient, unwrapData, type ApiEnvelope } from './api'
 
-function resolveStreamUrl(rawUrl: string): string {
-  if (!rawUrl) return rawUrl
-  // Preserve exact signed query string without re-serializing parameters
-  if (rawUrl.startsWith('http://') || rawUrl.startsWith('https://')) {
-    return rawUrl
-  }
+function resolveSameOriginEndpoint(path: string): string {
   const base = (apiClient.defaults.baseURL || '').replace(/\/$/, '')
   if (base.startsWith('http://') || base.startsWith('https://')) {
     const origin = base.replace(/\/api\/v1$/, '')
-    return `${origin}${rawUrl.startsWith('/') ? rawUrl : `/${rawUrl}`}`
+    return `${origin}${path}`
   }
-  return rawUrl.startsWith('/') ? rawUrl : `/${rawUrl}`
+  return path
 }
 
 export const recordingService = {
@@ -30,22 +25,16 @@ export const recordingService = {
     return unwrapData(data)
   },
 
-  async getPlaybackUrl(recordingId: string): Promise<string> {
-    const { data } = await apiClient.get<ApiEnvelope<{ playback_url: string }>>(
-      `/recordings/${recordingId}/playback`,
-    )
-    return resolveStreamUrl(unwrapData(data).playback_url)
+  getStreamUrl(recordingId: string): string {
+    return resolveSameOriginEndpoint(`/api/v1/recordings/${recordingId}/stream`)
   },
 
-  async getDownloadUrl(recordingId: string): Promise<string> {
-    const { data } = await apiClient.get<ApiEnvelope<{ download_url: string }>>(
-      `/recordings/${recordingId}/download`,
-    )
-    return resolveStreamUrl(unwrapData(data).download_url)
+  getDownloadUrl(recordingId: string): string {
+    return resolveSameOriginEndpoint(`/api/v1/recordings/${recordingId}/download`)
   },
 
   async downloadFile(recordingId: string, filename = `recording-${recordingId}.mp3`): Promise<void> {
-    const url = await this.getDownloadUrl(recordingId)
+    const url = this.getDownloadUrl(recordingId)
     const response = await fetch(url, {
       method: 'GET',
       credentials: 'include',
