@@ -66,6 +66,13 @@ const OUTCOMES: {
     icon: PhoneOff,
     tone: 'border-border bg-surface-muted text-foreground',
   },
+  {
+    id: 'wrong_number',
+    label: 'Wrong Number',
+    hint: 'Invalid contact',
+    icon: PhoneOff,
+    tone: 'border-danger/30 bg-danger-surface/40 text-danger-foreground',
+  },
 ]
 
 export function DispositionPanel() {

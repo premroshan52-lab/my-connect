@@ -45,13 +45,7 @@ class CallRoutingService
 
         try {
             $hasActiveCall = Call::where('user_id', $agent->id)
-                ->whereIn('status', [
-                    CallStatus::Initiated->value,
-                    CallStatus::Connecting->value,
-                    CallStatus::Ringing->value,
-                    CallStatus::Connected->value,
-                    CallStatus::OnHold->value,
-                ])
+                ->whereIn('status', CallStatus::activeValues())
                 ->exists();
 
             if ($hasActiveCall) {
@@ -236,76 +230,126 @@ class CallRoutingService
         return $call;
     }
 
-    public function transitionCall(User $actor, Call $call, CallStatus $next, array $extra = []): Call
+    /**
+     * Idempotent end-call handler with row locking to prevent race conditions
+     * between Exotel webhooks and frontend end-call requests.
+     */
+    public function endCallIdempotently(User $actor, Call $call): Call
     {
-        if (! $call->is_simulated && in_array($next, [CallStatus::Completed, CallStatus::Connected], true)) {
-            throw RuntimeException('Real provider call status is authoritative via provider webhooks.');
+        $locked = DB::transaction(function () use ($call) {
+            return Call::where('id', $call->id)->lockForUpdate()->firstOrFail();
+        });
+
+        $current = CallStatus::from($locked->status);
+        if ($current->isTerminal()) {
+            return $locked->fresh(['customer', 'lead', 'extension', 'user', 'disposition', 'branch']);
         }
 
-        $current = CallStatus::from($call->status);
-        if (! $current->canTransitionTo($next)) {
-            throw ValidationException::withMessages([
-                'status' => ["Invalid call state transition from {$current->value} to {$next->value}."],
-            ]);
-        }
-
-        $account = TelephonyAccount::where('organization_id', $call->organization_id)->first();
+        $account = TelephonyAccount::where('organization_id', $locked->organization_id)->first();
         $provider = $this->telephony->resolve($account);
 
-        if ($account && $provider->supportsMidCallControls()) {
-            match ($next) {
-                CallStatus::OnHold => $provider->holdCall($account, $call),
-                CallStatus::Connected => $current === CallStatus::OnHold ? $provider->resumeCall($account, $call) : true,
-                CallStatus::Completed, CallStatus::Cancelled => $provider->endCall($account, $call),
-                default => true,
-            };
+        if (! $locked->is_simulated && ! $provider->supportsMidCallControls()) {
+            if ($account && method_exists($provider, 'fetchCallStatus') && method_exists($provider, 'mapPayloadToCallState')) {
+                $remote = $provider->fetchCallStatus($account, $locked);
+                if ($remote) {
+                    $mapped = $provider->mapPayloadToCallState($remote);
+                    $remoteStatus = $mapped['status'] ? CallStatus::tryFrom($mapped['status']) : null;
+                    if ($remoteStatus && $remoteStatus->value !== $locked->status) {
+                        return $this->applyProviderState($locked, $remoteStatus, [
+                            'duration_seconds' => $mapped['duration_seconds'],
+                            'failure_reason' => $mapped['failure_reason'],
+                        ]);
+                    }
+                }
+            }
+
+            return $locked->fresh(['customer', 'lead', 'extension', 'user', 'disposition', 'branch']);
         }
 
+        $next = $locked->answered_at ? CallStatus::Completed : CallStatus::Cancelled;
+
+        return $this->transitionCall($actor, $locked, $next);
+    }
+
+    public function transitionCall(User $actor, Call $call, CallStatus $next, array $extra = []): Call
+    {
         return DB::transaction(function () use ($actor, $call, $next, $extra) {
+            $locked = Call::where('id', $call->id)->lockForUpdate()->firstOrFail();
+            $current = CallStatus::from($locked->status);
+
+            // Idempotent: never revert or fail on already-terminal calls
+            if ($current->isTerminal()) {
+                return $locked->fresh(['customer', 'lead', 'extension', 'user', 'disposition', 'branch']);
+            }
+
+            if (! $locked->is_simulated && in_array($next, [CallStatus::Completed, CallStatus::Connected], true)) {
+                throw RuntimeException('Real provider call status is authoritative via provider webhooks.');
+            }
+
+            if (! $current->canTransitionTo($next)) {
+                throw ValidationException::withMessages([
+                    'status' => ["Invalid call state transition from {$current->value} to {$next->value}."],
+                ]);
+            }
+
+            $account = TelephonyAccount::where('organization_id', $locked->organization_id)->first();
+            $provider = $this->telephony->resolve($account);
+
+            if ($account && $provider->supportsMidCallControls()) {
+                match ($next) {
+                    CallStatus::OnHold => $provider->holdCall($account, $locked),
+                    CallStatus::Connected => $current === CallStatus::OnHold ? $provider->resumeCall($account, $locked) : true,
+                    CallStatus::Completed, CallStatus::Cancelled => $provider->endCall($account, $locked),
+                    default => true,
+                };
+            }
+
             $updates = ['status' => $next->value];
 
-            if ($next === CallStatus::Connected && ! $call->answered_at) {
+            if ($next === CallStatus::Connected && ! $locked->answered_at) {
                 $updates['answered_at'] = now();
             }
 
             if ($next->isTerminal()) {
                 $endedAt = now();
                 $updates['ended_at'] = $endedAt;
-                $updates['duration_seconds'] = $call->answered_at
-                    ? max(1, (int) $call->answered_at->diffInSeconds($endedAt))
+                $updates['duration_seconds'] = $locked->answered_at
+                    ? max(1, (int) $locked->answered_at->diffInSeconds($endedAt))
                     : 0;
-                $updates['failure_reason'] = $extra['failure_reason'] ?? $call->failure_reason;
+                $updates['failure_reason'] = $extra['failure_reason'] ?? $locked->failure_reason;
             }
 
-            $call->update($updates);
+            $locked->update($updates);
 
-            if ($next === CallStatus::Connected && $call->user_id) {
+            if ($next === CallStatus::Connected && $locked->user_id) {
                 EmployeeStatus::updateOrCreate(
-                    ['user_id' => $call->user_id],
+                    ['user_id' => $locked->user_id],
                     [
-                        'organization_id' => $call->organization_id,
-                        'branch_id' => $call->branch_id,
+                        'organization_id' => $locked->organization_id,
+                        'branch_id' => $locked->branch_id,
                         'status' => 'on_call',
-                        'current_call_id' => $call->id,
+                        'current_call_id' => $locked->id,
                     ]
                 );
             }
 
             if ($next->isTerminal()) {
-                if ($call->user_id) {
-                    EmployeeStatus::where('user_id', $call->user_id)->update([
-                        'status' => 'online',
-                        'current_call_id' => null,
-                    ]);
+                if ($locked->user_id) {
+                    EmployeeStatus::where('user_id', $locked->user_id)
+                        ->where('status', '!=', 'offline')
+                        ->update([
+                            'status' => 'online',
+                            'current_call_id' => null,
+                        ]);
                 }
 
-                if ($next === CallStatus::Completed && $call->duration_seconds > 0) {
-                    $this->recordings->createMockRecordingForCall($call);
+                if ($next === CallStatus::Completed && $locked->duration_seconds > 0) {
+                    $this->recordings->createMockRecordingForCall($locked);
                 }
             }
 
-            DB::afterCommit(function () use ($call, $next, $actor) {
-                $fresh = $call->fresh(['customer', 'extension', 'user', 'disposition']);
+            DB::afterCommit(function () use ($locked, $next, $actor) {
+                $fresh = $locked->fresh(['customer', 'extension', 'user', 'disposition', 'branch']);
                 match ($next) {
                     CallStatus::Connected => event(new CallConnected($fresh)),
                     CallStatus::Completed, CallStatus::Missed, CallStatus::Cancelled => event(new CallEnded($fresh)),
@@ -313,12 +357,97 @@ class CallRoutingService
                     default => null,
                 };
                 if ($next->isTerminal()) {
-                    event(new EmployeeStatusUpdated($actor->organization_id, $actor->branch_id, $actor->id, 'online', null));
-                    event(new DashboardMetricsUpdated($call->organization_id, $call->branch_id));
+                    $restoredStatus = EmployeeStatus::where('user_id', $actor->id)->value('status') ?? 'online';
+                    event(new EmployeeStatusUpdated($actor->organization_id, $actor->branch_id, $actor->id, $restoredStatus, null));
+                    event(new DashboardMetricsUpdated($locked->organization_id, $locked->branch_id));
                 }
             });
 
-            return $call->fresh(['customer', 'lead', 'extension', 'user', 'disposition']);
+            return $locked->fresh(['customer', 'lead', 'extension', 'user', 'disposition', 'branch']);
+        });
+    }
+
+    /**
+     * Authoritative provider state transition (webhooks & Exotel API reconciliation).
+     * Never allows terminal calls to revert to active states.
+     */
+    public function applyProviderState(Call $call, CallStatus $next, array $meta = []): Call
+    {
+        return DB::transaction(function () use ($call, $next, $meta) {
+            $locked = Call::where('id', $call->id)->lockForUpdate()->firstOrFail();
+            $current = CallStatus::from($locked->status);
+
+            if (! $current->canTransitionTo($next)) {
+                return $locked->fresh(['customer', 'lead', 'extension', 'user', 'disposition']);
+            }
+
+            $updates = ['status' => $next->value];
+
+            if ($next === CallStatus::Connected && ! $locked->answered_at) {
+                $updates['answered_at'] = now();
+            }
+
+            if ($next->isTerminal()) {
+                $updates['ended_at'] = $locked->ended_at ?? now();
+                if (isset($meta['duration_seconds'])) {
+                    $updates['duration_seconds'] = max(0, (int) $meta['duration_seconds']);
+                } elseif ($locked->answered_at) {
+                    $updates['duration_seconds'] = max(0, (int) $locked->answered_at->diffInSeconds($updates['ended_at']));
+                }
+                if (! empty($meta['failure_reason'])) {
+                    $updates['failure_reason'] = (string) $meta['failure_reason'];
+                }
+            }
+
+            $locked->update($updates);
+
+            if ($locked->user_id) {
+                if (! $next->isTerminal()) {
+                    EmployeeStatus::updateOrCreate(
+                        ['user_id' => $locked->user_id],
+                        [
+                            'organization_id' => $locked->organization_id,
+                            'branch_id' => $locked->branch_id,
+                            'status' => 'on_call',
+                            'current_call_id' => $locked->id,
+                        ]
+                    );
+                } else {
+                    // Restore availability without marking offline employees online
+                    EmployeeStatus::where('user_id', $locked->user_id)
+                        ->where('status', '!=', 'offline')
+                        ->update([
+                            'status' => 'online',
+                            'current_call_id' => null,
+                        ]);
+                }
+            }
+
+            DB::afterCommit(function () use ($locked, $next) {
+                $fresh = $locked->fresh(['customer', 'extension', 'user', 'disposition', 'branch']);
+                match ($next) {
+                    CallStatus::AgentRinging,
+                    CallStatus::AgentAnswered,
+                    CallStatus::CustomerRinging,
+                    CallStatus::Ringing => event(new CallRinging($fresh)),
+                    CallStatus::Connected => event(new CallConnected($fresh)),
+                    CallStatus::Completed,
+                    CallStatus::Missed,
+                    CallStatus::Busy,
+                    CallStatus::NoAnswer,
+                    CallStatus::Cancelled => event(new CallEnded($fresh)),
+                    CallStatus::Failed => event(new CallFailed($fresh)),
+                    default => null,
+                };
+
+                if ($next->isTerminal() && $fresh->user_id) {
+                    $restoredStatus = EmployeeStatus::where('user_id', $fresh->user_id)->value('status') ?? 'online';
+                    event(new EmployeeStatusUpdated($fresh->organization_id, $fresh->branch_id, $fresh->user_id, $restoredStatus, null));
+                    event(new DashboardMetricsUpdated($fresh->organization_id, $fresh->branch_id));
+                }
+            });
+
+            return $locked->fresh(['customer', 'lead', 'extension', 'user', 'disposition']);
         });
     }
 

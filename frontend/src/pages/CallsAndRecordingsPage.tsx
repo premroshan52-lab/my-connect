@@ -1,29 +1,91 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
+  ChevronLeft,
+  ChevronRight,
   Lock,
   Pause,
   Phone,
   PhoneIncoming,
   PhoneOutgoing,
   Play,
+  Search,
   ShieldAlert,
   Volume2,
 } from 'lucide-react'
 import { useAppStore } from '@/contexts/AppStoreContext'
 import { isBackendConfigured } from '@/services/api'
+import { callService } from '@/services/call.service'
 import { recordingService } from '@/services/recording.service'
 import { AnimatedPage } from '@/components/aura/AnimatedPage'
 import { PremiumDataTable, type DataTableColumn } from '@/components/ui/PremiumDataTable'
 import { SlideDrawer } from '@/components/ui/SlideDrawer'
 import { CallWaveform } from '@/components/telephony/CallWaveform'
+import { EmptyState } from '@/components/aura/EmptyState'
 import { cn, formatDuration, formatRelativeTime } from '@/lib/utils'
 import type { CallRecord } from '@/types/erp'
 
 export function CallsAndRecordingsPage() {
-  const { visibleCalls, permissions, isDemoMode, startOutboundCall } = useAppStore()
+  const { visibleCalls, selectedBranchFilter, permissions, isDemoMode, startOutboundCall } =
+    useAppStore()
   const [selectedCall, setSelectedCall] = useState<CallRecord | null>(null)
   const [isPlaying, setIsPlaying] = useState(false)
   const [playbackUrl, setPlaybackUrl] = useState<string | null>(null)
+
+  const [serverCalls, setServerCalls] = useState<CallRecord[]>([])
+  const [serverLoading, setServerLoading] = useState<boolean>(isBackendConfigured)
+  const [page, setPage] = useState(1)
+  const [lastPage, setLastPage] = useState(1)
+  const [totalCalls, setTotalCalls] = useState(0)
+  const [search, setSearch] = useState('')
+  const [directionFilter, setDirectionFilter] = useState<'' | 'inbound' | 'outbound'>('')
+  const [statusFilter, setStatusFilter] = useState('')
+  const [outcomeFilter, setOutcomeFilter] = useState('')
+  const [sortBy, setSortBy] = useState<'started_at' | 'duration_seconds' | 'status'>('started_at')
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
+
+  const fetchCallHistory = useCallback(async () => {
+    if (!isBackendConfigured) return
+    setServerLoading(true)
+    try {
+      const res = await callService.listPaginated({
+        page,
+        per_page: 25,
+        branch_id: selectedBranchFilter,
+        direction: directionFilter,
+        status: statusFilter,
+        outcome: outcomeFilter,
+        search,
+        sort_by: sortBy,
+        sort_dir: sortDir,
+      })
+      setServerCalls(res.items)
+      setLastPage(res.meta.last_page)
+      setTotalCalls(res.meta.total)
+    } catch {
+      // Handled by apiClient interceptor
+    } finally {
+      setServerLoading(false)
+    }
+  }, [
+    page,
+    selectedBranchFilter,
+    directionFilter,
+    statusFilter,
+    outcomeFilter,
+    search,
+    sortBy,
+    sortDir,
+  ])
+
+  useEffect(() => {
+    if (!isBackendConfigured) return
+    const t = window.setTimeout(() => {
+      void fetchCallHistory()
+    }, 180)
+    return () => window.clearTimeout(t)
+  }, [fetchCallHistory])
+
+  const displayedCalls = isBackendConfigured ? serverCalls : visibleCalls
 
   const openCallDetails = async (call: CallRecord) => {
     setSelectedCall(call)
@@ -66,17 +128,41 @@ export function CallsAndRecordingsPage() {
     },
     {
       id: 'agent',
-      header: 'Agent & Extension',
+      header: 'Employee & Branch',
       sortable: true,
       accessor: (r) => r.agentName,
       cell: (r) => (
         <div>
-          <p className="text-xs text-foreground">{r.agentName}</p>
+          <p className="text-xs font-medium text-foreground">{r.agentName}</p>
           <p className="font-mono text-[10px] text-muted-foreground">
-            Extension {r.extension} &middot; Slot #{r.virtualSlot}
+            Extension {r.extension}
+            {r.branchName ? ` · ${r.branchName}` : ''}
           </p>
         </div>
       ),
+    },
+    {
+      id: 'status',
+      header: 'Status',
+      sortable: true,
+      accessor: (r) => r.status ?? 'completed',
+      cell: (r) => {
+        const st = r.status ?? 'completed'
+        return (
+          <span
+            className={cn(
+              'rounded-full px-2 py-0.5 text-[11px] font-medium capitalize',
+              st === 'connected' || st === 'completed'
+                ? 'bg-success-surface text-success-foreground'
+                : st === 'failed' || st === 'busy' || st === 'no_answer'
+                  ? 'bg-danger-surface/60 text-danger-foreground'
+                  : 'bg-accent-surface text-accent-foreground',
+            )}
+          >
+            {st.replace(/_/g, ' ')}
+          </span>
+        )
+      },
     },
     {
       id: 'duration',
@@ -91,7 +177,7 @@ export function CallsAndRecordingsPage() {
       id: 'outcome',
       header: 'Outcome',
       sortable: true,
-      accessor: (r) => r.outcome,
+      accessor: (r) => r.outcome ?? 'pending',
       cell: (r) => (
         <span
           className={cn(
@@ -99,11 +185,15 @@ export function CallsAndRecordingsPage() {
             r.outcome === 'converted' && 'bg-success-surface text-success-foreground',
             r.outcome === 'interested' && 'bg-accent-surface text-accent-foreground',
             r.outcome === 'follow_up_required' && 'bg-warning-surface text-warning-foreground',
-            (r.outcome === 'not_interested' || r.outcome === 'no_answer' || r.outcome === 'busy') &&
+            (!r.outcome ||
+              r.outcome === 'not_interested' ||
+              r.outcome === 'no_answer' ||
+              r.outcome === 'busy' ||
+              r.outcome === 'wrong_number') &&
               'bg-surface-muted text-muted-foreground',
           )}
         >
-          {r.outcome.replace(/_/g, ' ')}
+          {r.outcome ? r.outcome.replace(/_/g, ' ') : 'Pending outcome'}
         </span>
       ),
     },
@@ -153,7 +243,8 @@ export function CallsAndRecordingsPage() {
             {permissions.canAccessRecordings ? 'Call Logs & Encrypted Vault' : 'Call History'}
           </h1>
           <p className="text-xs text-muted-foreground">
-            {visibleCalls.length} recorded session(s) across your authorized scope
+            {isBackendConfigured ? totalCalls : displayedCalls.length} call record(s) across your
+            authorized scope
           </p>
         </div>
 
@@ -167,47 +258,169 @@ export function CallsAndRecordingsPage() {
         )}
       </div>
 
-      <PremiumDataTable
-        data={visibleCalls}
-        columns={columns}
-        searchPlaceholder="Search by call ID, customer, phone, or agent..."
-        exportFilename="myconnect-call-history.csv"
-        onRowClick={(row) => {
-          void openCallDetails(row)
-        }}
-        rowActions={() => [
-          {
-            label: 'Redial Contact',
-            icon: <Phone className="h-3.5 w-3.5 text-success" />,
-            onClick: (r) =>
-              startOutboundCall({
-                phone: r.phone,
-                customerName: r.customerName,
-                leadId: r.leadId,
-              }),
-          },
-          {
-            label: 'Inspect Details',
-            onClick: (r) => {
-              void openCallDetails(r)
-            },
-          },
-        ]}
-        mobileCardRender={(row) => (
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="font-mono text-xs font-semibold text-primary">{row.callRef}</span>
-              <span className="font-mono text-xs text-muted-foreground">
-                {formatDuration(row.durationSec)}
-              </span>
-            </div>
-            <p className="text-sm font-semibold text-foreground">{row.customerName}</p>
-            <p className="text-xs text-muted-foreground">
-              {row.agentName} &middot; {row.outcome.replace(/_/g, ' ')}
-            </p>
+      {isBackendConfigured && (
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl border bg-surface p-3">
+          <div className="relative min-w-[200px] flex-1">
+            <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => {
+                setPage(1)
+                setSearch(e.target.value)
+              }}
+              placeholder="Search call ID, customer, phone, employee, or extension..."
+              className="h-9 w-full rounded-xl border bg-surface-muted/40 pr-3 pl-8 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:bg-surface focus:outline-none"
+            />
           </div>
-        )}
-      />
+          <select
+            aria-label="Filter direction"
+            value={directionFilter}
+            onChange={(e) => {
+              setPage(1)
+              setDirectionFilter(e.target.value as '' | 'inbound' | 'outbound')
+            }}
+            className="h-9 rounded-xl border bg-surface px-2.5 text-xs text-foreground"
+          >
+            <option value="">All directions</option>
+            <option value="outbound">Outgoing</option>
+            <option value="inbound">Incoming</option>
+          </select>
+          <select
+            aria-label="Filter status"
+            value={statusFilter}
+            onChange={(e) => {
+              setPage(1)
+              setStatusFilter(e.target.value)
+            }}
+            className="h-9 rounded-xl border bg-surface px-2.5 text-xs text-foreground"
+          >
+            <option value="">All statuses</option>
+            <option value="completed">Completed</option>
+            <option value="connected">Connected</option>
+            <option value="agent_ringing">Agent ringing</option>
+            <option value="busy">Busy</option>
+            <option value="no_answer">No answer</option>
+            <option value="failed">Failed</option>
+            <option value="cancelled">Cancelled</option>
+          </select>
+          <select
+            aria-label="Filter outcome"
+            value={outcomeFilter}
+            onChange={(e) => {
+              setPage(1)
+              setOutcomeFilter(e.target.value)
+            }}
+            className="h-9 rounded-xl border bg-surface px-2.5 text-xs text-foreground"
+          >
+            <option value="">All outcomes</option>
+            <option value="pending">Pending outcome</option>
+            <option value="interested">Interested</option>
+            <option value="follow_up_required">Follow-up required</option>
+            <option value="converted">Converted</option>
+            <option value="not_interested">Not interested</option>
+            <option value="no_answer">No answer</option>
+            <option value="busy">Busy</option>
+            <option value="wrong_number">Wrong number</option>
+          </select>
+          <select
+            aria-label="Sort calls"
+            value={`${sortBy}:${sortDir}`}
+            onChange={(e) => {
+              const [col, dir] = e.target.value.split(':') as [
+                'started_at' | 'duration_seconds' | 'status',
+                'asc' | 'desc',
+              ]
+              setSortBy(col)
+              setSortDir(dir)
+            }}
+            className="h-9 rounded-xl border bg-surface px-2.5 text-xs text-foreground"
+          >
+            <option value="started_at:desc">Newest first</option>
+            <option value="started_at:asc">Oldest first</option>
+            <option value="duration_seconds:desc">Longest duration</option>
+            <option value="status:asc">Status (A-Z)</option>
+          </select>
+        </div>
+      )}
+
+      {!serverLoading && displayedCalls.length === 0 ? (
+        <EmptyState
+          title="No calls recorded yet"
+          description="Call records, status updates, and outcomes will appear here automatically."
+        />
+      ) : (
+        <>
+          <PremiumDataTable
+            data={displayedCalls}
+            columns={columns}
+            searchPlaceholder="Filter visible rows..."
+            exportFilename="myconnect-call-history.csv"
+            onRowClick={(row) => {
+              void openCallDetails(row)
+            }}
+            rowActions={() => [
+              {
+                label: 'Redial Contact',
+                icon: <Phone className="h-3.5 w-3.5 text-success" />,
+                onClick: (r) =>
+                  startOutboundCall({
+                    phone: r.phone,
+                    customerName: r.customerName,
+                    leadId: r.leadId,
+                  }),
+              },
+              {
+                label: 'Inspect Details',
+                onClick: (r) => {
+                  void openCallDetails(r)
+                },
+              },
+            ]}
+            mobileCardRender={(row) => (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-xs font-semibold text-primary">{row.callRef}</span>
+                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                    {formatDuration(row.durationSec)}
+                  </span>
+                </div>
+                <p className="text-sm font-semibold text-foreground">{row.customerName}</p>
+                <p className="text-xs text-muted-foreground">
+                  {row.agentName} &middot;{' '}
+                  {row.outcome ? row.outcome.replace(/_/g, ' ') : 'Pending outcome'}
+                </p>
+              </div>
+            )}
+          />
+
+          {isBackendConfigured && lastPage > 1 && (
+            <div className="flex items-center justify-between rounded-2xl border bg-surface px-4 py-2.5 text-xs">
+              <span className="text-muted-foreground tabular-nums">
+                Page {page} of {lastPage} ({totalCalls} total)
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={page <= 1 || serverLoading}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 font-medium hover:bg-surface-muted disabled:opacity-45"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" /> Previous
+                </button>
+                <button
+                  type="button"
+                  disabled={page >= lastPage || serverLoading}
+                  onClick={() => setPage((p) => Math.min(lastPage, p + 1))}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 font-medium hover:bg-surface-muted disabled:opacity-45"
+                >
+                  Next <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
 
       <SlideDrawer
         open={Boolean(selectedCall)}

@@ -8,11 +8,14 @@ use App\Http\Controllers\Controller;
 use App\Http\Resources\CallResource;
 use App\Models\Call;
 use App\Models\Lead;
+use App\Models\TelephonyAccount;
 use App\Services\Telephony\CallDispositionService;
 use App\Services\Telephony\CallRoutingService;
+use App\Services\Telephony\TelephonyManager;
 use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Validation\Rule;
 
 class CallController extends Controller
@@ -20,6 +23,7 @@ class CallController extends Controller
     public function __construct(
         private readonly CallRoutingService $routing,
         private readonly CallDispositionService $dispositions,
+        private readonly TelephonyManager $telephony,
     ) {}
 
     public function index(Request $request): JsonResponse
@@ -28,7 +32,7 @@ class CallController extends Controller
         $actor = $request->user();
 
         $query = Call::forActor($actor)
-            ->with(['customer', 'extension', 'user', 'disposition', 'recording']);
+            ->with(['customer', 'extension', 'user', 'disposition', 'recording', 'branch']);
 
         if ($actor->isSuperAdmin() && ($branchId = $request->query('branch_id')) && $branchId !== 'all') {
             $query->where('branch_id', $branchId);
@@ -42,7 +46,40 @@ class CallController extends Controller
             $query->where('status', $status);
         }
 
-        $paginator = $query->latest('started_at')->paginate(min(100, (int) $request->query('per_page', 40)));
+        if ($outcome = $request->query('outcome')) {
+            if ($outcome === 'pending') {
+                $query->whereDoesntHave('disposition');
+            } else {
+                $query->whereHas('disposition', fn ($q) => $q->where('outcome', $outcome));
+            }
+        }
+
+        if ($dateFrom = $request->query('date_from')) {
+            $query->where('started_at', '>=', $dateFrom);
+        }
+
+        if ($dateTo = $request->query('date_to')) {
+            $query->where('started_at', '<=', $dateTo);
+        }
+
+        if ($search = trim((string) $request->query('search', ''))) {
+            $query->where(function ($q) use ($search) {
+                $q->where('provider_call_id', 'like', "%{$search}%")
+                    ->orWhere('to_number', 'like', "%{$search}%")
+                    ->orWhere('from_number', 'like', "%{$search}%")
+                    ->orWhereHas('customer', fn ($cq) => $cq->where('name', 'like', "%{$search}%"))
+                    ->orWhereHas('user', fn ($uq) => $uq->where('name', 'like', "%{$search}%"))
+                    ->orWhereHas('extension', fn ($eq) => $eq->where('extension_number', 'like', "%{$search}%"));
+            });
+        }
+
+        $sortBy = match ($request->query('sort_by')) {
+            'duration_seconds', 'status', 'started_at' => $request->query('sort_by'),
+            default => 'started_at',
+        };
+        $sortDir = $request->query('sort_dir') === 'asc' ? 'asc' : 'desc';
+
+        $paginator = $query->orderBy($sortBy, $sortDir)->paginate(min(100, max(1, (int) $request->query('per_page', 40))));
 
         return ApiResponse::paginated($paginator, CallResource::collection($paginator->items()));
     }
@@ -52,25 +89,45 @@ class CallController extends Controller
         $this->authorize('viewAny', Call::class);
         $actor = $request->user();
 
-        $activeStatuses = [
-            CallStatus::Initiated->value,
-            CallStatus::Connecting->value,
-            CallStatus::Ringing->value,
-            CallStatus::Connected->value,
-            CallStatus::OnHold->value,
-        ];
-
         $activeCalls = Call::forActor($actor)
-            ->whereIn('status', $activeStatuses)
-            ->with(['customer', 'extension', 'user', 'disposition'])
+            ->whereIn('status', CallStatus::activeValues())
+            ->with(['customer', 'extension', 'user', 'disposition', 'branch'])
             ->latest('started_at')
             ->get();
 
-        // Also return any call waiting for disposition for the current agent (page refresh recovery)
+        // Rate-limited Exotel API reconciliation for active non-simulated calls
+        $account = TelephonyAccount::where('organization_id', $actor->organization_id)->first();
+        if ($account && $account->provider === 'exotel') {
+            $provider = $this->telephony->resolve($account);
+            if (method_exists($provider, 'fetchCallStatus') && method_exists($provider, 'mapPayloadToCallState')) {
+                foreach ($activeCalls as $activeCall) {
+                    if (! $activeCall->is_simulated && $activeCall->provider_call_id && Cache::add("call:reconcile:{$activeCall->id}", 1, 5)) {
+                        $remote = $provider->fetchCallStatus($account, $activeCall);
+                        if ($remote) {
+                            $mapped = $provider->mapPayloadToCallState($remote);
+                            $nextStatus = $mapped['status'] ? CallStatus::tryFrom($mapped['status']) : null;
+                            if ($nextStatus && $nextStatus->value !== $activeCall->status) {
+                                $this->routing->applyProviderState($activeCall, $nextStatus, [
+                                    'duration_seconds' => $mapped['duration_seconds'],
+                                    'failure_reason' => $mapped['failure_reason'],
+                                ]);
+                            }
+                        }
+                    }
+                }
+                $activeCalls = Call::forActor($actor)
+                    ->whereIn('status', CallStatus::activeValues())
+                    ->with(['customer', 'extension', 'user', 'disposition', 'branch'])
+                    ->latest('started_at')
+                    ->get();
+            }
+        }
+
+        // Return any call waiting for disposition for the current agent (page refresh recovery)
         $pendingDisposition = Call::where('user_id', $actor->id)
             ->where('status', CallStatus::Completed->value)
             ->whereDoesntHave('disposition')
-            ->with(['customer', 'extension', 'user'])
+            ->with(['customer', 'extension', 'user', 'branch'])
             ->latest('ended_at')
             ->first();
 
@@ -163,10 +220,9 @@ class CallController extends Controller
     public function end(Request $request, Call $call): JsonResponse
     {
         $this->authorize('operate', $call);
-        $next = $call->answered_at ? CallStatus::Completed : CallStatus::Cancelled;
-        $updated = $this->routing->transitionCall($request->user(), $call, $next);
+        $updated = $this->routing->endCallIdempotently($request->user(), $call);
 
-        return ApiResponse::success(new CallResource($updated), 'Call disconnected');
+        return ApiResponse::success(new CallResource($updated), 'Call status synchronized');
     }
 
     public function submitDisposition(Request $request, Call $call): JsonResponse

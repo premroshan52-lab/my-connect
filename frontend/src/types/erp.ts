@@ -30,7 +30,11 @@ export type CallOutcome =
 
 export type SoftphoneState =
   | 'idle'
+  | 'initiated'
   | 'connecting'
+  | 'agent_ringing'
+  | 'agent_answered'
+  | 'customer_ringing'
   | 'ringing'
   | 'connected'
   | 'on_hold'
@@ -146,14 +150,21 @@ export interface CallRecord {
   customerName: string
   phone: string
   direction: 'inbound' | 'outbound'
+  status?: string
   branchId: string
+  branchName?: string
   agentId: string
   agentName: string
   extension: string
   virtualSlot: 1 | 2
   durationSec: number
-  outcome: CallOutcome
+  outcome: CallOutcome | null
+  dispositionPending?: boolean
+  dispositionStatus?: 'completed' | 'pending' | 'not_required'
   startedAt: string
+  answeredAt?: string | null
+  endedAt?: string | null
+  failureReason?: string | null
   notes: string
   hasRecording: boolean
   recordingId?: string | null

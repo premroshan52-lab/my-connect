@@ -58,7 +58,7 @@ export function AnalyticsReportsPage() {
   const outcomeDonut = useMemo(() => {
     const counts = new Map<string, number>()
     visibleCalls.forEach((c) => {
-      const label = c.outcome.replace(/_/g, ' ')
+      const label = (c.outcome ?? 'pending').replace(/_/g, ' ')
       counts.set(label, (counts.get(label) ?? 0) + 1)
     })
     return Array.from(counts.entries()).map(([name, value]) => ({ name, value }))

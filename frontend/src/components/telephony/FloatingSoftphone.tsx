@@ -197,25 +197,37 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
                     <p className="font-mono text-xs text-muted-foreground">{activeCall.phone}</p>
 
                     {/* Status Pill */}
-                    <div className="mt-2 flex items-center gap-2">
-                      {activeCall.state === 'connecting' && (
-                        <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-surface px-2.5 py-0.5 text-[11px] font-medium text-accent-foreground">
-                          Connecting
-                          <span className="inline-flex gap-0.5">
-                            <span className="animate-bounce">.</span>
-                            <span className="animate-bounce [animation-delay:120ms]">.</span>
-                            <span className="animate-bounce [animation-delay:240ms]">.</span>
+                    <div className="mt-2 flex flex-col items-center gap-1.5">
+                      {(activeCall.state === 'initiated' ||
+                        activeCall.state === 'connecting' ||
+                        activeCall.state === 'agent_ringing') && (
+                        <>
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-surface px-2.5 py-0.5 text-[11px] font-medium text-accent-foreground">
+                            Calling your mobile
+                            <span className="inline-flex gap-0.5">
+                              <span className="animate-bounce">.</span>
+                              <span className="animate-bounce [animation-delay:120ms]">.</span>
+                              <span className="animate-bounce [animation-delay:240ms]">.</span>
+                            </span>
                           </span>
+                          <p className="text-[11px] text-muted-foreground">
+                            Answer the call on your registered mobile.
+                          </p>
+                        </>
+                      )}
+                      {activeCall.state === 'agent_answered' && (
+                        <span className="rounded-full bg-accent-surface px-2.5 py-0.5 text-[11px] font-medium text-accent-foreground">
+                          Mobile answered &middot; Dialing customer...
                         </span>
                       )}
-                      {activeCall.state === 'ringing' && (
+                      {(activeCall.state === 'customer_ringing' || activeCall.state === 'ringing') && (
                         <span className="rounded-full bg-accent-surface px-2.5 py-0.5 text-[11px] font-medium text-accent-foreground">
-                          Ringing remote line...
+                          Ringing customer number...
                         </span>
                       )}
                       {activeCall.state === 'connected' && (
                         <span className="rounded-full bg-success-surface px-2.5 py-0.5 font-mono text-xs font-semibold text-success-foreground tabular-nums">
-                          {formatDuration(activeCall.elapsedSec)}
+                          Connected &middot; {formatDuration(activeCall.elapsedSec)}
                         </span>
                       )}
                       {activeCall.state === 'on_hold' && (
@@ -226,13 +238,19 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
                     </div>
                   </div>
 
-                  {/* Audio Waveform */}
-                  <CallWaveform
-                    active={activeCall.state === 'connected' || activeCall.state === 'on_hold'}
-                    paused={activeCall.onHold}
-                    muted={activeCall.muted}
-                    isDemoMode={isDemoMode}
-                  />
+                  {/* Audio Waveform (only when browser/mock audio is active) */}
+                  {supportsMidCall ? (
+                    <CallWaveform
+                      active={activeCall.state === 'connected' || activeCall.state === 'on_hold'}
+                      paused={activeCall.onHold}
+                      muted={activeCall.muted}
+                      isDemoMode={isDemoMode}
+                    />
+                  ) : (
+                    <div className="rounded-xl border bg-surface-muted/40 px-3 py-2 text-center text-[11px] text-muted-foreground">
+                      Call audio runs through your registered mobile. Status updates automatically.
+                    </div>
+                  )}
 
                   {/* Live Call Notes (preserved into disposition!) */}
                   <div>
@@ -275,8 +293,9 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
                     </div>
                   )}
 
-                  {/* Call Controls */}
-                  <div className={cn('grid gap-2 pt-1', supportsMidCall ? 'grid-cols-4' : 'grid-cols-2')}>
+                  {/* Call Controls (shown only when provider supports browser/mid-call controls) */}
+                  {supportsMidCall && (
+                  <div className="grid grid-cols-4 gap-2 pt-1">
                     <button
                       type="button"
                       onClick={toggleMuteCall}
@@ -295,41 +314,37 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
                       <span>{activeCall.muted ? 'Unmute' : 'Mute'}</span>
                     </button>
 
-                    {supportsMidCall && (
-                      <button
-                        type="button"
-                        onClick={toggleHoldCall}
-                        className={cn(
-                          'flex flex-col items-center justify-center gap-1 rounded-xl border py-2.5 text-[11px] font-medium transition-colors',
-                          activeCall.onHold
-                            ? 'border-warning bg-warning-surface text-warning-foreground'
-                            : 'bg-surface text-foreground hover:bg-surface-muted',
-                        )}
-                      >
-                        {activeCall.onHold ? (
-                          <Play className="h-4 w-4" />
-                        ) : (
-                          <Pause className="h-4 w-4" />
-                        )}
-                        <span>{activeCall.onHold ? 'Resume' : 'Hold'}</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={toggleHoldCall}
+                      className={cn(
+                        'flex flex-col items-center justify-center gap-1 rounded-xl border py-2.5 text-[11px] font-medium transition-colors',
+                        activeCall.onHold
+                          ? 'border-warning bg-warning-surface text-warning-foreground'
+                          : 'bg-surface text-foreground hover:bg-surface-muted',
+                      )}
+                    >
+                      {activeCall.onHold ? (
+                        <Play className="h-4 w-4" />
+                      ) : (
+                        <Pause className="h-4 w-4" />
+                      )}
+                      <span>{activeCall.onHold ? 'Resume' : 'Hold'}</span>
+                    </button>
 
-                    {supportsMidCall && (
-                      <button
-                        type="button"
-                        onClick={() => setTransferMode((v) => !v)}
-                        className={cn(
-                          'flex flex-col items-center justify-center gap-1 rounded-xl border py-2.5 text-[11px] font-medium transition-colors',
-                          transferMode
-                            ? 'border-primary bg-accent-surface text-accent-foreground'
-                            : 'bg-surface text-foreground hover:bg-surface-muted',
-                        )}
-                      >
-                        <ArrowRightLeft className="h-4 w-4" />
-                        <span>Transfer</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => setTransferMode((v) => !v)}
+                      className={cn(
+                        'flex flex-col items-center justify-center gap-1 rounded-xl border py-2.5 text-[11px] font-medium transition-colors',
+                        transferMode
+                          ? 'border-primary bg-accent-surface text-accent-foreground'
+                          : 'bg-surface text-foreground hover:bg-surface-muted',
+                      )}
+                    >
+                      <ArrowRightLeft className="h-4 w-4" />
+                      <span>Transfer</span>
+                    </button>
 
                     <button
                       type="button"
@@ -340,6 +355,7 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
                       <span>End</span>
                     </button>
                   </div>
+                  )}
                 </div>
               ) : (
                 /* Idle State: Minimal Keypad + Recent Contacts */

@@ -65,7 +65,7 @@ class WebhookController extends Controller
             return ApiResponse::success(['duplicate' => true], 'Duplicate webhook ignored idempotently');
         }
 
-        $sanitized = collect($request->except(['api_key', 'api_token', 'auth_token', 'secret']))->toArray();
+        $sanitized = collect($request->except(['api_key', 'api_token', 'auth_token', 'secret', 'token']))->toArray();
 
         $webhookEvent = WebhookEvent::create([
             'provider' => $providerKey,
@@ -75,72 +75,46 @@ class WebhookController extends Controller
             'processing_status' => 'processing',
         ]);
 
-        DB::transaction(function () use ($account, $providerKey, $externalCallId, $eventType, $request, $webhookEvent) {
-            $call = Call::where('provider_call_id', $externalCallId)->first();
+        $call = Call::where('provider_call_id', $externalCallId)->first();
 
-            if (! $call && str_contains($eventType, 'incoming')) {
-                $call = $this->routing->routeIncomingCall(
-                    $account->organization_id,
-                    (string) $request->input('From', ''),
-                    (string) $request->input('To', ''),
-                    $externalCallId,
-                    false
-                );
-            }
+        if (! $call) {
+            $webhookEvent->update([
+                'processing_status' => 'ignored_unknown_call',
+                'processed_at' => now(),
+            ]);
 
-            if ($call) {
+            return ApiResponse::error('Unknown provider call reference', null, 404);
+        }
+
+        DB::transaction(function () use ($provider, $providerKey, $eventType, $request, $webhookEvent, $call) {
+            if ($providerKey === 'exotel' && method_exists($provider, 'mapPayloadToCallState')) {
+                $mapped = $provider->mapPayloadToCallState($request->all());
+                $mappedStatus = $mapped['status'] ? CallStatus::tryFrom($mapped['status']) : null;
+                $meta = [
+                    'duration_seconds' => $mapped['duration_seconds'],
+                    'failure_reason' => $mapped['failure_reason'],
+                ];
+            } else {
                 $mappedStatus = match (true) {
                     str_contains($eventType, 'ring') => CallStatus::Ringing,
                     str_contains($eventType, 'answer'), str_contains($eventType, 'in-progress') => CallStatus::Connected,
                     str_contains($eventType, 'complet'), str_contains($eventType, 'hangup') => CallStatus::Completed,
-                    str_contains($eventType, 'fail'), str_contains($eventType, 'busy') => CallStatus::Failed,
-                    str_contains($eventType, 'no-answer'), str_contains($eventType, 'miss') => CallStatus::Missed,
+                    str_contains($eventType, 'busy') => CallStatus::Busy,
+                    str_contains($eventType, 'no-answer'), str_contains($eventType, 'miss') => CallStatus::NoAnswer,
+                    str_contains($eventType, 'cancel') => CallStatus::Cancelled,
+                    str_contains($eventType, 'fail') => CallStatus::Failed,
                     default => null,
                 };
+                $meta = [
+                    'duration_seconds' => (int) $request->input(
+                        'ConversationDuration',
+                        $request->input('Duration', $request->input('DialCallDuration', 0))
+                    ),
+                ];
+            }
 
-                if ($mappedStatus) {
-                    $current = CallStatus::from($call->status);
-                    // Out-of-order event protection
-                    if ($current->canTransitionTo($mappedStatus)) {
-                        $updates = ['status' => $mappedStatus->value];
-                        if ($mappedStatus === CallStatus::Connected && ! $call->answered_at) {
-                            $updates['answered_at'] = now();
-                        }
-                        if ($mappedStatus->isTerminal()) {
-                            $updates['ended_at'] = now();
-                            $updates['duration_seconds'] = (int) $request->input(
-                                'ConversationDuration',
-                                $request->input('Duration', $request->input('DialCallDuration', 0))
-                            );
-                        }
-                        $call->update($updates);
-
-                        match ($mappedStatus) {
-                            CallStatus::Ringing => event(new CallRinging($call)),
-                            CallStatus::Connected => event(new CallConnected($call)),
-                            CallStatus::Completed, CallStatus::Missed => event(new CallEnded($call)),
-                            CallStatus::Failed => event(new CallFailed($call)),
-                            default => null,
-                        };
-                    }
-                }
-
-                if ($recordingUrl = $request->input('RecordingUrl')) {
-                    CallRecording::updateOrCreate(
-                        ['call_id' => $call->id],
-                        [
-                            'organization_id' => $call->organization_id,
-                            'branch_id' => $call->branch_id,
-                            'provider_recording_id' => (string) $request->input('RecordingSid', $externalCallId),
-                            'storage_disk' => config('telephony.recording_disk', 'local'),
-                            'storage_key' => "recordings/provider-{$providerKey}-{$call->id}.mp3",
-                            'duration_seconds' => (int) $request->input('RecordingDuration', $call->duration_seconds),
-                            'status' => 'available',
-                            'recorded_at' => now(),
-                        ]
-                    );
-                    $call->update(['recording_status' => 'available']);
-                }
+            if ($mappedStatus) {
+                $this->routing->applyProviderState($call, $mappedStatus, $meta);
             }
 
             $webhookEvent->update([

@@ -22,6 +22,12 @@ class CallDispositionService
 
     public function submit(User $actor, Call $call, array $data): CallDisposition
     {
+        if (! \App\Enums\CallStatus::from($call->status)->isTerminal()) {
+            throw ValidationException::withMessages([
+                'call' => ['Call outcome can only be recorded after the call has ended.'],
+            ]);
+        }
+
         if ($call->disposition()->exists()) {
             throw ValidationException::withMessages([
                 'disposition' => ['A final disposition has already been recorded for this call.'],

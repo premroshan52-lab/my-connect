@@ -68,6 +68,8 @@ export function getEchoClient(): Echo<'reverb'> | null {
     wssPort: port,
     forceTLS: useTls,
     disableStats: true,
+    activityTimeout: 30000,
+    pongTimeout: 10000,
     enabledTransports: useTls ? ['wss', 'ws'] : ['ws', 'wss'],
     authorizer: (channel: { name: string }) => ({
       authorize: (socketId: string, callback: ChannelAuthorizationCallback) => {

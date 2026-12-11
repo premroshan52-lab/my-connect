@@ -58,6 +58,8 @@ class ExotelTelephonyProvider implements TelephonyProviderInterface
                 'CallerId' => $fromDid,
                 'Record' => config('telephony.recording_enabled', false) ? 'true' : 'false',
                 'StatusCallback' => $statusCallback,
+                'StatusCallbackEvents[0]' => 'terminal',
+                'StatusCallbackContentType' => 'application/json',
                 'CustomField' => (string) $call->id,
             ]);
 
@@ -69,8 +71,80 @@ class ExotelTelephonyProvider implements TelephonyProviderInterface
 
         return [
             'provider_call_id' => $sidReturned,
-            'status' => 'connecting',
+            'status' => 'agent_ringing',
             'is_simulated' => false,
+        ];
+    }
+
+    /**
+     * Poll Exotel v1 Calls/{CallSid}.json for authoritative status reconciliation
+     * when intermediate or terminal webhooks are delayed.
+     */
+    public function fetchCallStatus(TelephonyAccount $account, Call $call): ?array
+    {
+        if (! $call->provider_call_id) {
+            return null;
+        }
+
+        $creds = $account->encrypted_credentials ?? [];
+        $sid = $creds['account_sid'] ?? config('telephony.exotel.account_sid');
+        $apiKey = $creds['api_key'] ?? config('telephony.exotel.api_key');
+        $apiToken = $creds['api_token'] ?? config('telephony.exotel.api_token');
+        $subdomain = $creds['subdomain'] ?? config('telephony.exotel.subdomain', 'api.exotel.com');
+
+        if (! $sid || ! $apiKey || ! $apiToken) {
+            return null;
+        }
+
+        $endpoint = sprintf('https://%s/v1/Accounts/%s/Calls/%s.json', $subdomain, $sid, $call->provider_call_id);
+        $response = Http::withBasicAuth($apiKey, $apiToken)->timeout(8)->get($endpoint);
+
+        if (! $response->successful()) {
+            return null;
+        }
+
+        $callData = data_get($response->json(), 'Call');
+
+        return is_array($callData) ? $callData : null;
+    }
+
+    /**
+     * Map Exotel v1 Call / StatusCallback payload into normalized internal CallStatus.
+     * Distinguishes agent leg (Legs[0]) from customer leg (Legs[1]) when Legs data is present.
+     */
+    public function mapPayloadToCallState(array $payload): array
+    {
+        $rawStatus = strtolower((string) ($payload['Status'] ?? $payload['CallStatus'] ?? $payload['EventType'] ?? ''));
+        $legs = $payload['Legs'] ?? [];
+        $agentLegStatus = strtolower((string) data_get($legs, '0.Status', ''));
+        $customerLegStatus = strtolower((string) data_get($legs, '1.Status', ''));
+
+        $mapped = match ($rawStatus) {
+            'queued' => 'agent_ringing',
+            'ringing' => $agentLegStatus === 'in-progress' ? 'customer_ringing' : 'agent_ringing',
+            'in-progress' => match (true) {
+                $customerLegStatus === 'in-progress' => 'connected',
+                $customerLegStatus === 'ringing' => 'customer_ringing',
+                $agentLegStatus === 'in-progress' && $customerLegStatus === '' => 'agent_answered',
+                empty($legs) => 'connected',
+                default => 'agent_answered',
+            },
+            'completed' => 'completed',
+            'busy' => 'busy',
+            'no-answer' => 'no_answer',
+            'canceled', 'cancelled' => 'cancelled',
+            'failed' => 'failed',
+            default => null,
+        };
+
+        $duration = (int) ($payload['ConversationDuration'] ?? $payload['Duration'] ?? $payload['DialCallDuration'] ?? 0);
+
+        return [
+            'status' => $mapped,
+            'duration_seconds' => max(0, $duration),
+            'failure_reason' => in_array($mapped, ['busy', 'no_answer', 'failed', 'cancelled'], true)
+                ? ucfirst(str_replace('_', ' ', $mapped))
+                : null,
         ];
     }
 

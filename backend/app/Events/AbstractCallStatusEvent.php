@@ -38,7 +38,13 @@ abstract class AbstractCallStatusEvent implements ShouldBroadcast
             'direction' => $this->call->direction,
             'branchId' => (string) $this->call->branch_id,
             'userId' => $this->call->user_id ? (string) $this->call->user_id : null,
+            'customerName' => $this->call->customer?->name ?? $this->call->to_number,
+            'toNumber' => $this->call->to_number,
+            'extensionNumber' => $this->call->extension?->extension_number,
+            'answeredAt' => $this->call->answered_at?->toIso8601String(),
+            'endedAt' => $this->call->ended_at?->toIso8601String(),
             'durationSeconds' => $this->call->duration_seconds,
+            'failureReason' => $this->call->failure_reason,
             'isSimulated' => (bool) $this->call->is_simulated,
             'dispositionPending' => $this->call->status === 'completed' && ! $this->call->disposition()->exists(),
         ];

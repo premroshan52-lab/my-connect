@@ -1,11 +1,49 @@
 import { apiClient, unwrapData, type ApiEnvelope } from './api'
 import type { CallOutcome, CallRecord } from '@/types/erp'
 
+export interface CallHistoryQuery {
+  page?: number
+  per_page?: number
+  branch_id?: string
+  direction?: 'inbound' | 'outbound' | ''
+  status?: string
+  outcome?: string
+  search?: string
+  sort_by?: 'started_at' | 'duration_seconds' | 'status'
+  sort_dir?: 'asc' | 'desc'
+}
+
+export interface PaginatedCallsResponse {
+  items: CallRecord[]
+  meta: {
+    current_page: number
+    last_page: number
+    per_page: number
+    total: number
+  }
+}
+
 export const callService = {
   async list(branchId?: string): Promise<CallRecord[]> {
     const params = branchId && branchId !== 'all' ? { branch_id: branchId } : undefined
     const { data } = await apiClient.get<ApiEnvelope<{ items: CallRecord[] }>>('/calls', { params })
     return unwrapData(data).items
+  },
+
+  async listPaginated(query: CallHistoryQuery): Promise<PaginatedCallsResponse> {
+    const params: Record<string, string | number> = {}
+    if (query.page) params.page = query.page
+    if (query.per_page) params.per_page = query.per_page
+    if (query.branch_id && query.branch_id !== 'all') params.branch_id = query.branch_id
+    if (query.direction) params.direction = query.direction
+    if (query.status) params.status = query.status
+    if (query.outcome) params.outcome = query.outcome
+    if (query.search?.trim()) params.search = query.search.trim()
+    if (query.sort_by) params.sort_by = query.sort_by
+    if (query.sort_dir) params.sort_dir = query.sort_dir
+
+    const { data } = await apiClient.get<ApiEnvelope<PaginatedCallsResponse>>('/calls', { params })
+    return unwrapData(data)
   },
 
   async live(): Promise<{ active_calls: CallRecord[]; pending_disposition: CallRecord | null }> {

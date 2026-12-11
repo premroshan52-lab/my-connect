@@ -236,6 +236,25 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     }
     if (results[9].status === 'fulfilled') {
       const live = results[9].value
+      const myLiveCall = live.active_calls.find((c) => c.agentId === currentUser.id)
+      if (myLiveCall && !activeCall) {
+        setActiveCall({
+          callId: myLiveCall.callRef,
+          backendCallId: myLiveCall.id,
+          leadId: myLiveCall.leadId ?? undefined,
+          customerName: myLiveCall.customerName,
+          phone: myLiveCall.phone,
+          direction: myLiveCall.direction,
+          branchId: myLiveCall.branchId,
+          extension: myLiveCall.extension,
+          state: (myLiveCall.status as ActiveCallSession['state']) || 'agent_ringing',
+          startedAtMs: myLiveCall.answeredAt ? Date.parse(myLiveCall.answeredAt) : undefined,
+          elapsedSec: myLiveCall.durationSec || 0,
+          muted: false,
+          onHold: myLiveCall.status === 'on_hold',
+          draftNotes: '',
+        })
+      }
       if (live.pending_disposition && !pendingDispositionCall) {
         const pd = live.pending_disposition
         setPendingDispositionCall({
@@ -346,29 +365,49 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       .listen('.FollowUpReminder', (e: { title: string }) => {
         toast.info(`Follow-up reminder: ${e.title}`)
       })
-      .listen('.CallRinging', (e: { callId: string }) => {
+      .listen('.CallRinging', (e: { callId: string; status?: string }) => {
         setActiveCall((prev) =>
-          prev && prev.backendCallId === String(e.callId) ? { ...prev, state: 'ringing' } : prev,
+          prev && prev.backendCallId === String(e.callId)
+            ? { ...prev, state: (e.status as ActiveCallSession['state']) || 'agent_ringing' }
+            : prev,
         )
       })
-      .listen('.CallConnected', (e: { callId: string }) => {
+      .listen('.CallConnected', (e: { callId: string; answeredAt?: string }) => {
         setActiveCall((prev) =>
-          prev && prev.backendCallId === String(e.callId) ? { ...prev, state: 'connected' } : prev,
+          prev && prev.backendCallId === String(e.callId)
+            ? {
+                ...prev,
+                state: 'connected',
+                startedAtMs: e.answeredAt ? Date.parse(e.answeredAt) : (prev.startedAtMs ?? Date.now()),
+              }
+            : prev,
         )
       })
-      .listen('.CallEnded', (e: { callId: string }) => {
+      .listen('.CallEnded', (e: { callId: string; status?: string; durationSeconds?: number; dispositionPending?: boolean }) => {
         setActiveCall((prev) => {
           if (!prev || prev.backendCallId !== String(e.callId)) return prev
-          setPendingDispositionCall({ ...prev, state: 'disconnected' })
+          if (e.dispositionPending !== false) {
+            setPendingDispositionCall((existing) =>
+              existing?.backendCallId === prev.backendCallId
+                ? existing
+                : {
+                    ...prev,
+                    state: 'disconnected',
+                    elapsedSec: e.durationSeconds ?? prev.elapsedSec,
+                  },
+            )
+          } else {
+            toast.info(`Call ended (${(e.status || 'completed').replace(/_/g, ' ')})`)
+          }
           return null
         })
         void refreshWorkspaceDataRef.current()
       })
-      .listen('.CallFailed', (e: { callId: string }) => {
+      .listen('.CallFailed', (e: { callId: string; failureReason?: string }) => {
         setActiveCall((prev) =>
           prev && prev.backendCallId === String(e.callId) ? null : prev,
         )
-        toast.error('Call could not be connected.')
+        toast.error(e.failureReason || 'Call could not be connected.')
         void refreshWorkspaceDataRef.current()
       })
 
@@ -389,6 +428,52 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       echo.leave(`branch.${currentUserBranchId}`)
     }
   }, [currentUserId, currentUserBranchId])
+
+  // Rate-limited live call reconciliation fallback (every 5s while an active real call is in progress)
+  useEffect(() => {
+    if (!isBackendConfigured || !currentUserId || !activeCall?.backendCallId || isDemoMode) return
+
+    const poll = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return
+      void callService
+        .live()
+        .then((live) => {
+          const match = live.active_calls.find((c) => c.id === activeCall.backendCallId)
+          if (match) {
+            setActiveCall((prev) =>
+              prev && prev.backendCallId === match.id
+                ? {
+                    ...prev,
+                    state: (match.status as ActiveCallSession['state']) || prev.state,
+                    startedAtMs: match.answeredAt ? Date.parse(match.answeredAt) : prev.startedAtMs,
+                  }
+                : prev,
+            )
+            return
+          }
+          // Call moved to terminal state on backend
+          setActiveCall((prev) => {
+            if (!prev || prev.backendCallId !== activeCall.backendCallId) return prev
+            if (live.pending_disposition && live.pending_disposition.id === prev.backendCallId) {
+              setPendingDispositionCall((existing) =>
+                existing?.backendCallId === prev.backendCallId
+                  ? existing
+                  : {
+                      ...prev,
+                      state: 'disconnected',
+                      elapsedSec: live.pending_disposition?.durationSec ?? prev.elapsedSec,
+                    },
+              )
+            }
+            return null
+          })
+          void refreshWorkspaceDataRef.current()
+        })
+        .catch(() => {})
+    }, 5000)
+
+    return () => window.clearInterval(poll)
+  }, [currentUserId, activeCall?.backendCallId, isDemoMode])
 
   // Active call timer progression
   const activeCallId = activeCall?.callId
@@ -697,6 +782,10 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const startOutboundCall = useCallback(
     async (payload: { phone: string; customerName?: string; company?: string; leadId?: string }) => {
       if (!currentUser) return
+      if (activeCall) {
+        toast.warning('A call is already in progress.')
+        return
+      }
       if (isBackendConfigured) {
         const created = await callService.initiate({
           to_number: payload.phone,
@@ -713,7 +802,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           direction: 'outbound',
           branchId: created.branchId,
           extension: created.extension,
-          state: 'connecting',
+          state: (created.status as ActiveCallSession['state']) || 'agent_ringing',
           elapsedSec: 0,
           muted: false,
           onHold: false,
@@ -837,13 +926,44 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     [activeCall, refreshWorkspaceData],
   )
 
+  const endingCallRef = React.useRef<string | null>(null)
+
   const endActiveCall = useCallback(async () => {
     if (!activeCall) return
-    if (isBackendConfigured && activeCall.backendCallId) {
-      await callService.end(activeCall.backendCallId).catch(() => {})
+    const targetKey = activeCall.backendCallId || activeCall.callId
+    if (endingCallRef.current === targetKey) return
+    endingCallRef.current = targetKey
+
+    try {
+      if (isBackendConfigured && activeCall.backendCallId) {
+        const res = await callService.end(activeCall.backendCallId)
+        const isTerminal = ['completed', 'missed', 'busy', 'no_answer', 'failed', 'cancelled'].includes(
+          res.status ?? '',
+        )
+        if (!isTerminal) {
+          toast.info('Call is still active on your mobile. Hang up on your phone to finish.')
+          return
+        }
+        setActiveCall(null)
+        if (res.dispositionPending || res.status === 'completed') {
+          setPendingDispositionCall((existing) =>
+            existing?.backendCallId === res.id
+              ? existing
+              : {
+                  ...activeCall,
+                  state: 'disconnected',
+                  elapsedSec: res.durationSec ?? activeCall.elapsedSec,
+                },
+          )
+        }
+        void refreshWorkspaceDataRef.current()
+        return
+      }
+      setPendingDispositionCall({ ...activeCall, state: 'disconnected' })
+      setActiveCall(null)
+    } finally {
+      endingCallRef.current = null
     }
-    setPendingDispositionCall({ ...activeCall, state: 'disconnected' })
-    setActiveCall(null)
   }, [activeCall])
 
   const updateDraftCallNotes = useCallback((notes: string) => {

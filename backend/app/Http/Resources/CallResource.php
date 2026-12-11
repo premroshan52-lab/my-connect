@@ -22,14 +22,21 @@ class CallResource extends JsonResource
             'direction' => $this->direction,
             'status' => $this->status,
             'branchId' => (string) $this->branch_id,
+            'branchName' => $this->branch?->name ?? 'Unassigned',
             'agentId' => $this->user_id ? (string) $this->user_id : '',
             'agentName' => $this->user?->name ?? 'Unassigned',
             'extension' => $this->extension?->extension_number ?? '000',
             'virtualSlot' => $this->direction === 'inbound' ? 1 : 2,
             'durationSec' => $this->duration_seconds,
-            'outcome' => $this->disposition?->outcome ?? ($this->status === 'missed' ? 'no_answer' : 'interested'),
+            'outcome' => $this->disposition?->outcome,
             'dispositionPending' => $this->status === 'completed' && ! $this->disposition,
+            'dispositionStatus' => $this->disposition
+                ? 'completed'
+                : ($this->status === 'completed' ? 'pending' : 'not_required'),
             'startedAt' => ($this->started_at ?? $this->created_at)?->toIso8601String(),
+            'answeredAt' => $this->answered_at?->toIso8601String(),
+            'endedAt' => $this->ended_at?->toIso8601String(),
+            'failureReason' => $this->failure_reason,
             'notes' => $this->disposition?->notes ?? '',
             'isSimulated' => (bool) $this->is_simulated,
             // Defense-in-depth: never expose recording presence or IDs to employees
