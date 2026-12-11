@@ -14,13 +14,18 @@ class CallRecording extends Model
         'call_id',
         'organization_id',
         'branch_id',
+        'provider',
         'provider_recording_id',
         'storage_disk',
         'storage_key',
         'duration_seconds',
         'file_size',
+        'mime_type',
         'status',
+        'failure_reason',
+        'consent_reference',
         'recorded_at',
+        'expires_at',
     ];
 
     protected $hidden = [
@@ -34,6 +39,7 @@ class CallRecording extends Model
             'duration_seconds' => 'integer',
             'file_size' => 'integer',
             'recorded_at' => 'datetime',
+            'expires_at' => 'datetime',
         ];
     }
 

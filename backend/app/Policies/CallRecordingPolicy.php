@@ -9,7 +9,7 @@ class CallRecordingPolicy
 {
     public function viewAny(User $actor): bool
     {
-        if ($actor->isEmployee()) {
+        if ($actor->isEmployee() || $actor->isTeamLeader()) {
             return false;
         }
 
@@ -18,8 +18,8 @@ class CallRecordingPolicy
 
     public function view(User $actor, CallRecording $recording): bool
     {
-        // Employees MUST NEVER access call recordings
-        if ($actor->isEmployee() || ! $actor->hasPermissionTo('recordings.view')) {
+        // Employees and Team Leaders MUST NEVER access call recordings
+        if ($actor->isEmployee() || $actor->isTeamLeader() || ! $actor->hasPermissionTo('recordings.view')) {
             return false;
         }
 
@@ -31,12 +31,21 @@ class CallRecordingPolicy
             return true;
         }
 
-        return $actor->branch_id === $recording->branch_id;
+        return $actor->isBranchAdmin() && $actor->branch_id === $recording->branch_id;
     }
 
     public function download(User $actor, CallRecording $recording): bool
     {
-        if ($actor->isEmployee() || ! $actor->hasPermissionTo('recordings.download')) {
+        if ($actor->isEmployee() || $actor->isTeamLeader() || ! $actor->hasPermissionTo('recordings.download')) {
+            return false;
+        }
+
+        return $this->view($actor, $recording);
+    }
+
+    public function delete(User $actor, CallRecording $recording): bool
+    {
+        if ($actor->isEmployee() || $actor->isTeamLeader()) {
             return false;
         }
 

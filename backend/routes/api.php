@@ -124,12 +124,14 @@ Route::prefix('v1')->group(function () {
         Route::post('/calls/{call}/end', [CallController::class, 'end']);
         Route::post('/calls/{call}/disposition', [CallController::class, 'submitDisposition']);
 
-        // Call Recordings (Policy strictly blocks Employees with 403)
+        // Call Recordings (Policy strictly blocks Employees & Team Leaders with 403)
         Route::middleware('throttle:recordings')->group(function () {
             Route::get('/recordings', [RecordingController::class, 'index']);
             Route::get('/recordings/{recording}', [RecordingController::class, 'show']);
+            Route::get('/recordings/{recording}/status', [RecordingController::class, 'status']);
             Route::get('/recordings/{recording}/playback', [RecordingController::class, 'playback']);
             Route::get('/recordings/{recording}/download', [RecordingController::class, 'download']);
+            Route::delete('/recordings/{recording}', [RecordingController::class, 'destroy']);
         });
 
         // Dashboard Analytics

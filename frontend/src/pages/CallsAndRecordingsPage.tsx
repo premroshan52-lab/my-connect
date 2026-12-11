@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ChevronLeft,
   ChevronRight,
+  Download,
   Lock,
   Pause,
   Phone,
@@ -10,8 +11,10 @@ import {
   Play,
   Search,
   ShieldAlert,
+  Trash2,
   Volume2,
 } from 'lucide-react'
+import { toast } from 'sonner'
 import { useAppStore } from '@/contexts/AppStoreContext'
 import { isBackendConfigured } from '@/services/api'
 import { callService } from '@/services/call.service'
@@ -19,17 +22,23 @@ import { recordingService } from '@/services/recording.service'
 import { AnimatedPage } from '@/components/aura/AnimatedPage'
 import { PremiumDataTable, type DataTableColumn } from '@/components/ui/PremiumDataTable'
 import { SlideDrawer } from '@/components/ui/SlideDrawer'
-import { CallWaveform } from '@/components/telephony/CallWaveform'
 import { EmptyState } from '@/components/aura/EmptyState'
 import { cn, formatDuration, formatRelativeTime } from '@/lib/utils'
 import type { CallRecord } from '@/types/erp'
 
 export function CallsAndRecordingsPage() {
-  const { visibleCalls, selectedBranchFilter, permissions, isDemoMode, startOutboundCall } =
+  const { visibleCalls, selectedBranchFilter, permissions, startOutboundCall } =
     useAppStore()
   const [selectedCall, setSelectedCall] = useState<CallRecord | null>(null)
   const [isPlaying, setIsPlaying] = useState(false)
   const [playbackUrl, setPlaybackUrl] = useState<string | null>(null)
+  const [recordingLoading, setRecordingLoading] = useState(false)
+  const [recordingError, setRecordingError] = useState<string | null>(null)
+  const [currentTime, setCurrentTime] = useState(0)
+  const [audioDuration, setAudioDuration] = useState(0)
+  const [volume, setVolume] = useState(1)
+  const [playbackRate, setPlaybackRate] = useState(1)
+  const audioRef = useRef<HTMLAudioElement | null>(null)
 
   const [serverCalls, setServerCalls] = useState<CallRecord[]>([])
   const [serverLoading, setServerLoading] = useState<boolean>(isBackendConfigured)
@@ -91,9 +100,53 @@ export function CallsAndRecordingsPage() {
     setSelectedCall(call)
     setIsPlaying(false)
     setPlaybackUrl(null)
-    if (isBackendConfigured && permissions.canAccessRecordings && call.recordingId) {
-      const url = await recordingService.getPlaybackUrl(call.recordingId).catch(() => null)
-      if (url) setPlaybackUrl(url)
+    setRecordingError(null)
+    setCurrentTime(0)
+    setAudioDuration(call.recordingDurationSec ?? call.durationSec ?? 0)
+    if (isBackendConfigured && permissions.canAccessRecordings && call.recordingId && call.hasRecording) {
+      setRecordingLoading(true)
+      try {
+        const url = await recordingService.getPlaybackUrl(call.recordingId)
+        setPlaybackUrl(url)
+      } catch {
+        setRecordingError('Unable to load signed audio stream.')
+      } finally {
+        setRecordingLoading(false)
+      }
+    }
+  }
+
+  const handleTogglePlay = () => {
+    const el = audioRef.current
+    if (!el) return
+    if (el.paused) {
+      void el.play()
+    } else {
+      el.pause()
+    }
+  }
+
+  const handleDownloadRecording = async (recordingId: string) => {
+    try {
+      const url = await recordingService.getDownloadUrl(recordingId)
+      window.open(url, '_blank', 'noopener,noreferrer')
+    } catch {
+      toast.error('Unable to generate download link.')
+    }
+  }
+
+  const handleDeleteRecording = async (call: CallRecord) => {
+    if (!call.recordingId) return
+    try {
+      await recordingService.deleteRecording(call.recordingId)
+      toast.success('Recording deleted')
+      setSelectedCall((prev) =>
+        prev ? { ...prev, hasRecording: false, recordingStatus: 'deleted' } : null,
+      )
+      setPlaybackUrl(null)
+      void fetchCallHistory()
+    } catch {
+      toast.error('Unable to delete recording.')
     }
   }
 
@@ -201,24 +254,38 @@ export function CallsAndRecordingsPage() {
       ? [
           {
             id: 'recording',
-            header: 'Vault',
+            header: 'Recording',
             sortable: false,
-            accessor: (r: CallRecord) => (r.hasRecording ? 'Available' : 'None'),
-            cell: (r: CallRecord) =>
-              r.hasRecording ? (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    void openCallDetails(r)
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg bg-accent-surface px-2 py-1 text-[11px] font-semibold text-accent-foreground hover:brightness-95"
-                >
-                  <Volume2 className="h-3 w-3" /> Play
-                </button>
-              ) : (
-                <span className="text-[11px] text-muted-foreground">&mdash;</span>
-              ),
+            accessor: (r: CallRecord) => r.recordingStatus ?? (r.hasRecording ? 'available' : 'unavailable'),
+            cell: (r: CallRecord) => {
+              const recState = r.recordingStatus ?? (r.hasRecording ? 'available' : 'unavailable')
+              if (r.hasRecording) {
+                return (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      void openCallDetails(r)
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-accent-surface px-2 py-1 text-[11px] font-semibold text-accent-foreground hover:brightness-95"
+                  >
+                    <Volume2 className="h-3 w-3" /> Play
+                  </button>
+                )
+              }
+              if (recState === 'processing' || recState === 'pending') {
+                return (
+                  <span className="rounded-full bg-warning-surface px-2 py-0.5 text-[10px] font-medium text-warning-foreground capitalize">
+                    {recState}
+                  </span>
+                )
+              }
+              return (
+                <span className="text-[11px] text-muted-foreground capitalize">
+                  {recState === 'unavailable' ? '—' : recState}
+                </span>
+              )
+            },
           },
         ]
       : []),
@@ -462,38 +529,138 @@ export function CallsAndRecordingsPage() {
             {permissions.canAccessRecordings ? (
               selectedCall.hasRecording ? (
                 <div className="space-y-3 rounded-2xl border bg-surface-muted/40 p-4">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <div>
                       <p className="text-xs font-semibold text-foreground">
-                        AES-256 Encrypted Audio Vault
+                        Call Recording
                       </p>
-                      <p className="font-mono text-[10px] text-muted-foreground">
-                        {selectedCall.recordingUrl}
+                      <p className="font-mono text-[10px] text-muted-foreground tabular-nums">
+                        {formatDuration(Math.floor(currentTime))} /{' '}
+                        {formatDuration(Math.floor(audioDuration || selectedCall.recordingDurationSec || selectedCall.durationSec))}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setIsPlaying((p) => !p)}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-primary px-3 text-xs font-semibold text-primary-foreground"
-                    >
-                      {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                      {isPlaying ? 'Pause' : 'Play'}
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!playbackUrl || recordingLoading}
+                        onClick={handleTogglePlay}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-primary px-3 text-xs font-semibold text-primary-foreground disabled:opacity-50"
+                      >
+                        {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                        {isPlaying ? 'Pause' : 'Play'}
+                      </button>
+                      {selectedCall.recordingId && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleDownloadRecording(selectedCall.recordingId!)}
+                            aria-label="Download recording"
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-xl border bg-surface text-foreground hover:bg-surface-muted"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteRecording(selectedCall)}
+                            aria-label="Delete recording"
+                            className="inline-flex h-8 w-8 items-center justify-center rounded-xl border bg-surface text-danger hover:bg-danger-surface"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
-                  <CallWaveform active={isPlaying} paused={!isPlaying} isDemoMode={isDemoMode} />
+
+                  {recordingLoading && (
+                    <p className="text-xs text-muted-foreground">Loading secure audio stream...</p>
+                  )}
+                  {recordingError && (
+                    <p className="text-xs text-danger">{recordingError}</p>
+                  )}
+
                   {playbackUrl && (
-                    <audio
-                      controls
-                      src={playbackUrl}
-                      onPlay={() => setIsPlaying(true)}
-                      onPause={() => setIsPlaying(false)}
-                      className="w-full"
-                    />
+                    <div className="space-y-2.5">
+                      <audio
+                        ref={audioRef}
+                        src={playbackUrl}
+                        preload="metadata"
+                        onPlay={() => setIsPlaying(true)}
+                        onPause={() => setIsPlaying(false)}
+                        onEnded={() => setIsPlaying(false)}
+                        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+                        onLoadedMetadata={(e) => {
+                          if (Number.isFinite(e.currentTarget.duration)) {
+                            setAudioDuration(e.currentTarget.duration)
+                          }
+                          e.currentTarget.volume = volume
+                          e.currentTarget.playbackRate = playbackRate
+                        }}
+                      />
+                      <input
+                        type="range"
+                        aria-label="Seek recording"
+                        min={0}
+                        max={audioDuration || 1}
+                        step={0.5}
+                        value={Math.min(currentTime, audioDuration || 1)}
+                        onChange={(e) => {
+                          const next = Number(e.target.value)
+                          setCurrentTime(next)
+                          if (audioRef.current) audioRef.current.currentTime = next
+                        }}
+                        className="w-full accent-primary"
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                        <label className="flex items-center gap-1.5">
+                          <span>Volume</span>
+                          <input
+                            type="range"
+                            aria-label="Recording volume"
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            value={volume}
+                            onChange={(e) => {
+                              const v = Number(e.target.value)
+                              setVolume(v)
+                              if (audioRef.current) audioRef.current.volume = v
+                            }}
+                            className="w-20 accent-primary"
+                          />
+                        </label>
+                        <label className="flex items-center gap-1.5">
+                          <span>Speed</span>
+                          <select
+                            aria-label="Playback speed"
+                            value={playbackRate}
+                            onChange={(e) => {
+                              const r = Number(e.target.value)
+                              setPlaybackRate(r)
+                              if (audioRef.current) audioRef.current.playbackRate = r
+                            }}
+                            className="h-7 rounded-lg border bg-surface px-1.5 text-[11px] text-foreground"
+                          >
+                            <option value={0.75}>0.75x</option>
+                            <option value={1}>1x</option>
+                            <option value={1.25}>1.25x</option>
+                            <option value={1.5}>1.5x</option>
+                            <option value={2}>2x</option>
+                          </select>
+                        </label>
+                      </div>
+                    </div>
                   )}
                 </div>
               ) : (
                 <p className="text-xs text-muted-foreground">
-                  No audio recording captured for this call.
+                  {selectedCall.recordingStatus === 'processing'
+                    ? 'Recording is being processed and will appear shortly.'
+                    : selectedCall.recordingStatus === 'failed'
+                      ? 'Recording processing failed for this call.'
+                      : selectedCall.recordingStatus === 'expired'
+                        ? 'Recording has expired per retention policy.'
+                        : 'No audio recording captured for this call.'}
                 </p>
               )
             ) : (

@@ -435,6 +435,21 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       .listen('.DashboardMetricsUpdated', () => {
         void refreshWorkspaceDataRef.current()
       })
+      .listen('.RecordingAvailable', (e: { recordingId: string; callId: string; status: string; durationSeconds: number }) => {
+        setCalls((prev) =>
+          prev.map((c) =>
+            c.id === String(e.callId)
+              ? {
+                  ...c,
+                  hasRecording: e.status === 'available',
+                  recordingId: String(e.recordingId),
+                  recordingStatus: e.status,
+                  recordingDurationSec: e.durationSeconds,
+                }
+              : c,
+          ),
+        )
+      })
 
     return () => {
       echo.leave(`user.${currentUserId}`)

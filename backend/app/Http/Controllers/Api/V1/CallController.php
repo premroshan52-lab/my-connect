@@ -10,6 +10,7 @@ use App\Models\Call;
 use App\Models\Lead;
 use App\Models\TelephonyAccount;
 use App\Services\Telephony\CallDispositionService;
+use App\Services\Telephony\CallRecordingService;
 use App\Services\Telephony\CallRoutingService;
 use App\Services\Telephony\TelephonyManager;
 use App\Support\ApiResponse;
@@ -24,6 +25,7 @@ class CallController extends Controller
         private readonly CallRoutingService $routing,
         private readonly CallDispositionService $dispositions,
         private readonly TelephonyManager $telephony,
+        private readonly CallRecordingService $recordings,
     ) {}
 
     public function index(Request $request): JsonResponse
@@ -111,6 +113,15 @@ class CallController extends Controller
                                     'duration_seconds' => $mapped['duration_seconds'],
                                     'failure_reason' => $mapped['failure_reason'],
                                 ]);
+                            }
+                            if (! empty($mapped['recording_url']) && $activeCall->recording_status !== 'unavailable' && config('telephony.recording_enabled', false)) {
+                                $this->recordings->queueProviderRecording(
+                                    $activeCall,
+                                    'exotel',
+                                    $mapped['recording_url'],
+                                    $mapped['recording_sid'] ?? null,
+                                    $mapped['duration_seconds'] ?? 0
+                                );
                             }
                         }
                     }

@@ -168,6 +168,7 @@ export interface CallRecord {
   notes: string
   hasRecording: boolean
   recordingId?: string | null
+  recordingStatus?: string | null
   recordingUrl?: string
   recordingDurationSec?: number
   isSimulated?: boolean

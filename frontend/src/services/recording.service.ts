@@ -7,6 +7,13 @@ export const recordingService = {
     return unwrapData(data).items
   },
 
+  async getStatus(recordingId: string): Promise<{ status: string; durationSeconds: number; failureReason?: string | null }> {
+    const { data } = await apiClient.get<
+      ApiEnvelope<{ status: string; durationSeconds: number; failureReason?: string | null }>
+    >(`/recordings/${recordingId}/status`)
+    return unwrapData(data)
+  },
+
   async getPlaybackUrl(recordingId: string): Promise<string> {
     const { data } = await apiClient.get<ApiEnvelope<{ playback_url: string }>>(
       `/recordings/${recordingId}/playback`,
@@ -19,5 +26,9 @@ export const recordingService = {
       `/recordings/${recordingId}/download`,
     )
     return unwrapData(data).download_url
+  },
+
+  async deleteRecording(recordingId: string): Promise<void> {
+    await apiClient.delete(`/recordings/${recordingId}`)
   },
 }

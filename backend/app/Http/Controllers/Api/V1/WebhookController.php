@@ -12,6 +12,7 @@ use App\Models\Call;
 use App\Models\CallRecording;
 use App\Models\TelephonyAccount;
 use App\Models\WebhookEvent;
+use App\Services\Telephony\CallRecordingService;
 use App\Services\Telephony\CallRoutingService;
 use App\Services\Telephony\TelephonyManager;
 use App\Support\ApiResponse;
@@ -24,6 +25,7 @@ class WebhookController extends Controller
     public function __construct(
         private readonly TelephonyManager $telephony,
         private readonly CallRoutingService $routing,
+        private readonly CallRecordingService $recordings,
     ) {}
 
     public function exotel(Request $request): JsonResponse
@@ -65,7 +67,7 @@ class WebhookController extends Controller
             return ApiResponse::success(['duplicate' => true], 'Duplicate webhook ignored idempotently');
         }
 
-        $sanitized = collect($request->except(['api_key', 'api_token', 'auth_token', 'secret', 'token']))->toArray();
+        $sanitized = collect($request->except(['api_key', 'api_token', 'auth_token', 'secret', 'token', 'RecordingUrl']))->toArray();
 
         $webhookEvent = WebhookEvent::create([
             'provider' => $providerKey,
@@ -115,6 +117,21 @@ class WebhookController extends Controller
 
             if ($mappedStatus) {
                 $this->routing->applyProviderState($call, $mappedStatus, $meta);
+            }
+
+            if ($recordingUrl = $request->input('RecordingUrl')) {
+                if ($call->recording_status !== 'unavailable' && config('telephony.recording_enabled', false)) {
+                    $queued = $this->recordings->queueProviderRecording(
+                        $call,
+                        $providerKey,
+                        (string) $recordingUrl,
+                        $request->input('RecordingSid') ? (string) $request->input('RecordingSid') : null,
+                        (int) $request->input('RecordingDuration', $meta['duration_seconds'] ?? 0)
+                    );
+                    if (! $queued) {
+                        $call->update(['recording_status' => 'failed']);
+                    }
+                }
             }
 
             $webhookEvent->update([

@@ -10,7 +10,10 @@ class CallResource extends JsonResource
     public function toArray(Request $request): array
     {
         $actor = $request->user();
-        $canSeeRecordings = $actor && ! $actor->isEmployee() && $actor->hasPermissionTo('recordings.view');
+        $canSeeRecordings = $actor
+            && ! $actor->isEmployee()
+            && ! $actor->isTeamLeader()
+            && $actor->hasPermissionTo('recordings.view');
 
         return [
             'id' => (string) $this->id,
@@ -39,9 +42,10 @@ class CallResource extends JsonResource
             'failureReason' => $this->failure_reason,
             'notes' => $this->disposition?->notes ?? '',
             'isSimulated' => (bool) $this->is_simulated,
-            // Defense-in-depth: never expose recording presence or IDs to employees
-            'hasRecording' => $canSeeRecordings && $this->recording !== null,
+            // Defense-in-depth: never expose recording presence, URLs, or IDs to employees/team leaders
+            'hasRecording' => $canSeeRecordings && $this->recording !== null && $this->recording->status === 'available',
             'recordingId' => $canSeeRecordings && $this->recording ? (string) $this->recording->id : null,
+            'recordingStatus' => $canSeeRecordings ? ($this->recording?->status ?? $this->recording_status ?? 'unavailable') : null,
             'recordingDurationSec' => $canSeeRecordings ? $this->recording?->duration_seconds : null,
         ];
     }

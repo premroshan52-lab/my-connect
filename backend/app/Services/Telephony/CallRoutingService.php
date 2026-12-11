@@ -82,7 +82,13 @@ class CallRoutingService
 
             $provider = $this->telephony->resolve($account);
 
-            return DB::transaction(function () use ($agent, $lead, $customer, $extension, $outgoingDid, $account, $provider, $toNumber) {
+            $recordingEnabled = (bool) config('telephony.recording_enabled', false);
+            $consentRequired = (bool) config('telephony.recording_consent_required', true);
+            $hasConsent = ($customer && $customer->consent_status === 'granted')
+                || ! empty($data['recording_consent_reference']);
+            $recordingEligible = $recordingEnabled && (! $consentRequired || $hasConsent);
+
+            return DB::transaction(function () use ($agent, $lead, $customer, $extension, $outgoingDid, $account, $provider, $toNumber, $recordingEligible) {
                 $call = Call::create([
                     'organization_id' => $agent->organization_id,
                     'branch_id' => $agent->branch_id,
@@ -96,7 +102,7 @@ class CallRoutingService
                     'to_number' => $toNumber,
                     'status' => CallStatus::Initiated->value,
                     'started_at' => now(),
-                    'recording_status' => 'pending',
+                    'recording_status' => $recordingEligible ? 'pending' : 'unavailable',
                     'is_simulated' => $provider->isSimulated(),
                 ]);
 

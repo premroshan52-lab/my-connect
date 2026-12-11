@@ -49,6 +49,9 @@ class ExotelTelephonyProvider implements TelephonyProviderInterface
         $webhookSecret = $creds['webhook_secret'] ?? config('telephony.exotel.webhook_secret');
         $statusCallback = $baseWebhookUrl . '/api/webhooks/exotel' . ($webhookSecret ? '?token=' . urlencode((string) $webhookSecret) : '');
 
+        $recordingEligible = config('telephony.recording_enabled', false)
+            && $call->recording_status !== 'unavailable';
+
         $response = Http::withBasicAuth($apiKey, $apiToken)
             ->asForm()
             ->timeout(15)
@@ -56,7 +59,7 @@ class ExotelTelephonyProvider implements TelephonyProviderInterface
                 'From' => $call->user?->phone ?? $fromDid,
                 'To' => $toNumber,
                 'CallerId' => $fromDid,
-                'Record' => config('telephony.recording_enabled', false) ? 'true' : 'false',
+                'Record' => $recordingEligible ? 'true' : 'false',
                 'StatusCallback' => $statusCallback,
                 'StatusCallbackEvents[0]' => 'terminal',
                 'StatusCallbackContentType' => 'application/json',
@@ -145,6 +148,8 @@ class ExotelTelephonyProvider implements TelephonyProviderInterface
             'failure_reason' => in_array($mapped, ['busy', 'no_answer', 'failed', 'cancelled'], true)
                 ? ucfirst(str_replace('_', ' ', $mapped))
                 : null,
+            'recording_url' => ! empty($payload['RecordingUrl']) ? (string) $payload['RecordingUrl'] : null,
+            'recording_sid' => ! empty($payload['RecordingSid']) ? (string) $payload['RecordingSid'] : null,
         ];
     }
 
