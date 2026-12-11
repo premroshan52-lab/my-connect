@@ -192,8 +192,19 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     telephony.serviceStatus === 'simulation_mode' ||
     telephony.isSimulated === true
 
+  const pendingDispositionRef = React.useRef(pendingDispositionCall)
+  useEffect(() => {
+    pendingDispositionRef.current = pendingDispositionCall
+  }, [pendingDispositionCall])
+
+  const activeCallRef = React.useRef(activeCall)
+  useEffect(() => {
+    activeCallRef.current = activeCall
+  }, [activeCall])
+
   const applyAuthenticatedUser = useCallback(
     (user: AuthUserPayload) => {
+      disconnectEcho()
       setCurrentUser(user)
       setSelectedBranchFilter(user.role === 'super_admin' ? 'all' : user.branchId)
       setBackendSyncActive(true)
@@ -204,13 +215,16 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     [hydratePreferences, setBackendSyncActive],
   )
 
+  const currentUserId = currentUser?.id
+  const currentUserRole = currentUser?.role
+
   const refreshWorkspaceData = useCallback(async () => {
-    if (!isBackendConfigured || !currentUser) return
+    if (!isBackendConfigured || !currentUserId) return
 
     const results = await Promise.allSettled([
       branchService.list(),
-      currentUser.role !== 'employee' ? teamService.list() : Promise.resolve([]),
-      currentUser.role !== 'employee' ? employeeService.list() : Promise.resolve([]),
+      currentUserRole !== 'employee' ? teamService.list() : Promise.resolve([]),
+      currentUserRole !== 'employee' ? employeeService.list() : Promise.resolve([]),
       leadService.list(),
       callService.list(),
       followupService.list(),
@@ -236,8 +250,8 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     }
     if (results[9].status === 'fulfilled') {
       const live = results[9].value
-      const myLiveCall = live.active_calls.find((c) => c.agentId === currentUser.id)
-      if (myLiveCall && !activeCall) {
+      const myLiveCall = live.active_calls.find((c) => c.agentId === currentUserId)
+      if (myLiveCall && !activeCallRef.current) {
         setActiveCall({
           callId: myLiveCall.callRef,
           backendCallId: myLiveCall.id,
@@ -255,7 +269,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
           draftNotes: '',
         })
       }
-      if (live.pending_disposition && !pendingDispositionCall) {
+      if (live.pending_disposition && !pendingDispositionRef.current) {
         const pd = live.pending_disposition
         setPendingDispositionCall({
           callId: pd.callRef,
@@ -274,7 +288,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         })
       }
     }
-  }, [currentUser, pendingDispositionCall])
+  }, [currentUserId, currentUserRole])
 
   // Restore Sanctum cookie session on initial page load (no localStorage auth tokens)
   useEffect(() => {
@@ -301,7 +315,6 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   }, [applyAuthenticatedUser])
 
   // Hydrate workspace data when authenticated
-  const currentUserId = currentUser?.id
   const currentUserBranchId = currentUser?.branchId
 
   useEffect(() => {
@@ -329,11 +342,11 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     refreshWorkspaceDataRef.current = refreshWorkspaceData
   }, [refreshWorkspaceData])
 
-  // Subscribe to Laravel Reverb private WebSocket channels (only when authenticated)
+  // Subscribe to Laravel Reverb private WebSocket channels (only after auth is verified)
   useEffect(() => {
-    if (!isBackendConfigured || !currentUserId || !currentUserBranchId) return
+    if (!isBackendConfigured || authRestoring || !currentUserId || !currentUserBranchId) return
 
-    const echo = getEchoClient()
+    const echo = getEchoClient(currentUserId)
     if (!echo) return
 
     const userChannel = echo.private(`user.${currentUserId}`)
@@ -427,7 +440,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       echo.leave(`user.${currentUserId}`)
       echo.leave(`branch.${currentUserBranchId}`)
     }
-  }, [currentUserId, currentUserBranchId])
+  }, [authRestoring, currentUserId, currentUserBranchId])
 
   // Rate-limited live call reconciliation fallback (every 5s while an active real call is in progress)
   useEffect(() => {
@@ -675,10 +688,18 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   )
 
   const logout = useCallback(async () => {
+    disconnectEcho()
     if (isBackendConfigured) {
       await authService.logout().catch(() => {})
-      disconnectEcho()
       setBackendSyncActive(false)
+      setBranches([])
+      setTeams([])
+      setEmployees([])
+      setLeads([])
+      setCalls([])
+      setFollowUps([])
+      setNotifications([])
+      setActivityLogs([])
     }
     setCurrentUser(null)
     setActiveCall(null)

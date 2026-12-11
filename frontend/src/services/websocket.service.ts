@@ -9,8 +9,9 @@ declare global {
 }
 
 let echoInstance: Echo<'reverb'> | null = null
+let activeEchoUserId: string | null = null
 
-export function getEchoClient(): Echo<'reverb'> | null {
+export function getEchoClient(authenticatedUserId?: string): Echo<'reverb'> | null {
   const isProdNonLocal =
     typeof window !== 'undefined' &&
     import.meta.env.PROD &&
@@ -28,7 +29,13 @@ export function getEchoClient(): Echo<'reverb'> | null {
 
   if (!key || !wsHost) return null
 
+  if (authenticatedUserId && activeEchoUserId && activeEchoUserId !== authenticatedUserId) {
+    disconnectEcho()
+  }
+
   if (echoInstance) return echoInstance
+
+  activeEchoUserId = authenticatedUserId ?? null
 
   window.Pusher = Pusher
 
@@ -98,7 +105,13 @@ export function getEchoClient(): Echo<'reverb'> | null {
 
 export function disconnectEcho(): void {
   if (echoInstance) {
+    try {
+      echoInstance.leaveAllChannels()
+    } catch {
+      // Ignore leave errors during teardown
+    }
     echoInstance.disconnect()
     echoInstance = null
   }
+  activeEchoUserId = null
 }

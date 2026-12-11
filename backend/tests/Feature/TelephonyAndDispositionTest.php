@@ -123,4 +123,49 @@ class TelephonyAndDispositionTest extends TestCase
             app()->detectEnvironment(fn () => $originalEnv);
         }
     }
+
+    public function test_private_user_channel_authorization_and_account_switching(): void
+    {
+        Config::set('broadcasting.default', 'reverb');
+        Broadcast::setDefaultDriver('reverb');
+        require base_path('routes/channels.php');
+
+        // SuperAdmin authorizes their own private-user.{id} and is rejected from another user's channel
+        $this->actingAs($this->superAdmin)
+            ->postJson('/broadcasting/auth', [
+                'socket_id' => '1111.2222',
+                'channel_name' => "private-user.{$this->superAdmin->id}",
+            ])
+            ->assertStatus(200);
+
+        $this->actingAs($this->superAdmin)
+            ->postJson('/broadcasting/auth', [
+                'socket_id' => '1111.2222',
+                'channel_name' => "private-user.{$this->employeeA->id}",
+            ])
+            ->assertStatus(403);
+
+        // After switching accounts to Employee A, Employee A authorizes private-user.{employeeA.id}
+        // and is strictly rejected from SuperAdmin's private-user.{superAdmin.id} and organization channel
+        $this->actingAs($this->employeeA)
+            ->postJson('/broadcasting/auth', [
+                'socket_id' => '3333.4444',
+                'channel_name' => "private-user.{$this->employeeA->id}",
+            ])
+            ->assertStatus(200);
+
+        $this->actingAs($this->employeeA)
+            ->postJson('/broadcasting/auth', [
+                'socket_id' => '3333.4444',
+                'channel_name' => "private-user.{$this->superAdmin->id}",
+            ])
+            ->assertStatus(403);
+
+        $this->actingAs($this->employeeA)
+            ->postJson('/broadcasting/auth', [
+                'socket_id' => '3333.4444',
+                'channel_name' => "private-organization.{$this->org->id}",
+            ])
+            ->assertStatus(403);
+    }
 }
