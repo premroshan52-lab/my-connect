@@ -7,6 +7,7 @@ use App\Models\Call;
 use App\Models\TelephonyAccount;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
 /**
@@ -50,6 +51,7 @@ class ExotelTelephonyProvider implements TelephonyProviderInterface
         $statusCallback = $baseWebhookUrl . '/api/webhooks/exotel' . ($webhookSecret ? '?token=' . urlencode((string) $webhookSecret) : '');
 
         $recordingEligible = config('telephony.recording_enabled', false)
+            && (bool) $call->recording_consent_acknowledged
             && $call->recording_status !== 'unavailable';
 
         $response = Http::withBasicAuth($apiKey, $apiToken)
@@ -65,6 +67,15 @@ class ExotelTelephonyProvider implements TelephonyProviderInterface
                 'StatusCallbackContentType' => 'application/json',
                 'CustomField' => (string) $call->id,
             ]);
+
+        Log::info('exotel.call.initiated', [
+            'call_id' => $call->id,
+            'organization_id' => $call->organization_id,
+            'recording_eligible' => $recordingEligible,
+            'recording_requested' => $recordingEligible,
+            'http_status' => $response->status(),
+            'has_call_sid' => ! empty(data_get($response->json(), 'Call.Sid')),
+        ]);
 
         if (! $response->successful()) {
             throw new RuntimeException('Exotel Connect API failed: ' . $response->body());
@@ -140,12 +151,26 @@ class ExotelTelephonyProvider implements TelephonyProviderInterface
             default => null,
         };
 
-        $duration = (int) ($payload['ConversationDuration'] ?? $payload['Duration'] ?? $payload['DialCallDuration'] ?? 0);
+        $conversationDuration = null;
+        if (isset($payload['ConversationDuration']) && is_numeric($payload['ConversationDuration'])) {
+            $conversationDuration = max(0, (int) $payload['ConversationDuration']);
+        }
+
+        $totalDuration = null;
+        if (isset($payload['DialCallDuration']) && is_numeric($payload['DialCallDuration'])) {
+            $totalDuration = max(0, (int) $payload['DialCallDuration']);
+        } elseif (isset($payload['Duration']) && is_numeric($payload['Duration'])) {
+            $totalDuration = max(0, (int) $payload['Duration']);
+        }
+
+        $isUnanswered = in_array($mapped, ['busy', 'no_answer', 'failed', 'cancelled'], true);
 
         return [
             'status' => $mapped,
-            'duration_seconds' => max(0, $duration),
-            'failure_reason' => in_array($mapped, ['busy', 'no_answer', 'failed', 'cancelled'], true)
+            'conversation_duration' => $isUnanswered ? 0 : $conversationDuration,
+            'total_duration' => $totalDuration,
+            'duration_seconds' => $isUnanswered ? 0 : $conversationDuration,
+            'failure_reason' => $isUnanswered
                 ? ucfirst(str_replace('_', ' ', $mapped))
                 : null,
             'recording_url' => ! empty($payload['RecordingUrl']) ? (string) $payload['RecordingUrl'] : null,

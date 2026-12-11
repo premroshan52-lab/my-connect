@@ -84,11 +84,14 @@ class CallRoutingService
 
             $recordingEnabled = (bool) config('telephony.recording_enabled', false);
             $consentRequired = (bool) config('telephony.recording_consent_required', true);
-            $hasConsent = ($customer && $customer->consent_status === 'granted')
-                || ! empty($data['recording_consent_reference']);
-            $recordingEligible = $recordingEnabled && (! $consentRequired || $hasConsent);
+            // Do NOT treat general marketing consent_status as recording consent
+            $consentAck = (bool) ($data['recording_consent_acknowledged'] ?? false);
+            $consentRef = ! empty($data['recording_consent_reference'])
+                ? trim((string) $data['recording_consent_reference'])
+                : ($consentAck ? 'REC-CONSENT-' . strtoupper(Str::random(10)) : null);
+            $recordingEligible = $recordingEnabled && (! $consentRequired || ($consentAck && $consentRef !== null));
 
-            return DB::transaction(function () use ($agent, $lead, $customer, $extension, $outgoingDid, $account, $provider, $toNumber, $recordingEligible) {
+            return DB::transaction(function () use ($agent, $lead, $customer, $extension, $outgoingDid, $account, $provider, $toNumber, $recordingEligible, $consentAck, $consentRef) {
                 $call = Call::create([
                     'organization_id' => $agent->organization_id,
                     'branch_id' => $agent->branch_id,
@@ -103,6 +106,9 @@ class CallRoutingService
                     'status' => CallStatus::Initiated->value,
                     'started_at' => now(),
                     'recording_status' => $recordingEligible ? 'pending' : 'unavailable',
+                    'recording_consent_acknowledged' => $consentAck,
+                    'recording_consent_reference' => $consentRef,
+                    'recording_consented_at' => $consentAck ? now() : null,
                     'is_simulated' => $provider->isSimulated(),
                 ]);
 
@@ -124,11 +130,18 @@ class CallRoutingService
                     ]
                 );
 
-                $this->audit->log($agent, 'call.initiated', $call, ['simulated' => $call->is_simulated]);
+                $this->audit->log($agent, 'call.initiated', $call, [
+                    'simulated' => $call->is_simulated,
+                    'recording_eligible' => $recordingEligible,
+                    'consent_acknowledged' => $consentAck,
+                ]);
 
                 DB::afterCommit(function () use ($call, $agent) {
                     event(new CallRinging($call->fresh(['customer', 'extension', 'user'])));
                     event(new EmployeeStatusUpdated($agent->organization_id, $agent->branch_id, $agent->id, 'on_call', $call->id));
+                    if (! $call->is_simulated) {
+                        \App\Jobs\ReconcileExotelCallJob::dispatch($call->id)->delay(now()->addSeconds(30));
+                    }
                 });
 
                 return $call->fresh(['customer', 'lead', 'extension', 'user', 'disposition']);
@@ -382,6 +395,7 @@ class CallRoutingService
         return DB::transaction(function () use ($call, $next, $meta) {
             $locked = Call::where('id', $call->id)->lockForUpdate()->firstOrFail();
             $current = CallStatus::from($locked->status);
+            $wasTerminal = $current->isTerminal();
 
             if (! $current->canTransitionTo($next)) {
                 return $locked->fresh(['customer', 'lead', 'extension', 'user', 'disposition']);
@@ -394,12 +408,42 @@ class CallRoutingService
             }
 
             if ($next->isTerminal()) {
-                $updates['ended_at'] = $locked->ended_at ?? now();
-                if (isset($meta['duration_seconds'])) {
-                    $updates['duration_seconds'] = max(0, (int) $meta['duration_seconds']);
-                } elseif ($locked->answered_at) {
-                    $updates['duration_seconds'] = max(0, (int) $locked->answered_at->diffInSeconds($updates['ended_at']));
+                $endedAt = $locked->ended_at ?? now();
+                $updates['ended_at'] = $endedAt;
+
+                if (isset($meta['total_duration']) && is_numeric($meta['total_duration'])) {
+                    $updates['total_duration_seconds'] = max($locked->total_duration_seconds, (int) $meta['total_duration']);
                 }
+
+                $isUnanswered = in_array($next, [
+                    CallStatus::NoAnswer,
+                    CallStatus::Busy,
+                    CallStatus::Missed,
+                    CallStatus::Failed,
+                    CallStatus::Cancelled,
+                ], true);
+
+                if ($isUnanswered) {
+                    // Never assign ringing/wait time as conversation duration on unanswered calls
+                    $updates['duration_seconds'] = 0;
+                } else {
+                    $conversationDuration = array_key_exists('conversation_duration', $meta) && $meta['conversation_duration'] !== null
+                        ? max(0, (int) $meta['conversation_duration'])
+                        : (array_key_exists('duration_seconds', $meta) && $meta['duration_seconds'] !== null
+                            ? max(0, (int) $meta['duration_seconds'])
+                            : null);
+
+                    if ($conversationDuration !== null && $conversationDuration > 0) {
+                        $updates['duration_seconds'] = $conversationDuration;
+                    } elseif ($locked->duration_seconds > 0) {
+                        $updates['duration_seconds'] = $locked->duration_seconds;
+                    } elseif ($next === CallStatus::Completed && $locked->answered_at) {
+                        $updates['duration_seconds'] = max(0, (int) $locked->answered_at->diffInSeconds($endedAt));
+                    } elseif ($conversationDuration !== null) {
+                        $updates['duration_seconds'] = $conversationDuration;
+                    }
+                }
+
                 if (! empty($meta['failure_reason'])) {
                     $updates['failure_reason'] = (string) $meta['failure_reason'];
                 }
@@ -429,27 +473,41 @@ class CallRoutingService
                 }
             }
 
-            DB::afterCommit(function () use ($locked, $next) {
+            DB::afterCommit(function () use ($locked, $next, $wasTerminal, $meta) {
                 $fresh = $locked->fresh(['customer', 'extension', 'user', 'disposition', 'branch']);
-                match ($next) {
-                    CallStatus::AgentRinging,
-                    CallStatus::AgentAnswered,
-                    CallStatus::CustomerRinging,
-                    CallStatus::Ringing => event(new CallRinging($fresh)),
-                    CallStatus::Connected => event(new CallConnected($fresh)),
-                    CallStatus::Completed,
-                    CallStatus::Missed,
-                    CallStatus::Busy,
-                    CallStatus::NoAnswer,
-                    CallStatus::Cancelled => event(new CallEnded($fresh)),
-                    CallStatus::Failed => event(new CallFailed($fresh)),
-                    default => null,
-                };
 
-                if ($next->isTerminal() && $fresh->user_id) {
-                    $restoredStatus = EmployeeStatus::where('user_id', $fresh->user_id)->value('status') ?? 'online';
-                    event(new EmployeeStatusUpdated($fresh->organization_id, $fresh->branch_id, $fresh->user_id, $restoredStatus, null));
-                    event(new DashboardMetricsUpdated($fresh->organization_id, $fresh->branch_id));
+                // Prevent duplicate CallEnded/CallFailed events on already-terminal calls
+                if (! $wasTerminal) {
+                    match ($next) {
+                        CallStatus::AgentRinging,
+                        CallStatus::AgentAnswered,
+                        CallStatus::CustomerRinging,
+                        CallStatus::Ringing => event(new CallRinging($fresh)),
+                        CallStatus::Connected => event(new CallConnected($fresh)),
+                        CallStatus::Completed,
+                        CallStatus::Missed,
+                        CallStatus::Busy,
+                        CallStatus::NoAnswer,
+                        CallStatus::Cancelled => event(new CallEnded($fresh)),
+                        CallStatus::Failed => event(new CallFailed($fresh)),
+                        default => null,
+                    };
+
+                    if ($next->isTerminal() && $fresh->user_id) {
+                        $restoredStatus = EmployeeStatus::where('user_id', $fresh->user_id)->value('status') ?? 'online';
+                        event(new EmployeeStatusUpdated($fresh->organization_id, $fresh->branch_id, $fresh->user_id, $restoredStatus, null));
+                        event(new DashboardMetricsUpdated($fresh->organization_id, $fresh->branch_id));
+                    }
+                }
+
+                if (
+                    $next === CallStatus::Completed
+                    && ! $fresh->is_simulated
+                    && empty($meta['skip_reconcile_dispatch'])
+                    && $fresh->recording_status === 'pending'
+                    && config('telephony.recording_enabled', false)
+                ) {
+                    \App\Jobs\ReconcileExotelCallJob::dispatch($fresh->id)->delay(now()->addSeconds(10));
                 }
             });
 

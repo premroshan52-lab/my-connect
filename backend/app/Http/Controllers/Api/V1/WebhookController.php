@@ -93,7 +93,8 @@ class WebhookController extends Controller
                 $mapped = $provider->mapPayloadToCallState($request->all());
                 $mappedStatus = $mapped['status'] ? CallStatus::tryFrom($mapped['status']) : null;
                 $meta = [
-                    'duration_seconds' => $mapped['duration_seconds'],
+                    'conversation_duration' => $mapped['conversation_duration'],
+                    'total_duration' => $mapped['total_duration'],
                     'failure_reason' => $mapped['failure_reason'],
                 ];
             } else {
@@ -108,7 +109,7 @@ class WebhookController extends Controller
                     default => null,
                 };
                 $meta = [
-                    'duration_seconds' => (int) $request->input(
+                    'conversation_duration' => (int) $request->input(
                         'ConversationDuration',
                         $request->input('Duration', $request->input('DialCallDuration', 0))
                     ),
@@ -116,17 +117,22 @@ class WebhookController extends Controller
             }
 
             if ($mappedStatus) {
-                $this->routing->applyProviderState($call, $mappedStatus, $meta);
+                $call = $this->routing->applyProviderState($call, $mappedStatus, $meta);
             }
 
             if ($recordingUrl = $request->input('RecordingUrl')) {
-                if ($call->recording_status !== 'unavailable' && config('telephony.recording_enabled', false)) {
+                $recordingEligible = config('telephony.recording_enabled', false)
+                    && (bool) $call->recording_consent_acknowledged
+                    && $call->recording_status !== 'unavailable';
+
+                if ($recordingEligible) {
                     $queued = $this->recordings->queueProviderRecording(
                         $call,
                         $providerKey,
                         (string) $recordingUrl,
                         $request->input('RecordingSid') ? (string) $request->input('RecordingSid') : null,
-                        (int) $request->input('RecordingDuration', $meta['duration_seconds'] ?? 0)
+                        (int) $request->input('RecordingDuration', $meta['conversation_duration'] ?? 0),
+                        $call->recording_consent_reference
                     );
                     if (! $queued) {
                         $call->update(['recording_status' => 'failed']);

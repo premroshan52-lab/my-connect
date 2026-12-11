@@ -109,18 +109,25 @@ class CallController extends Controller
                             $mapped = $provider->mapPayloadToCallState($remote);
                             $nextStatus = $mapped['status'] ? CallStatus::tryFrom($mapped['status']) : null;
                             if ($nextStatus && $nextStatus->value !== $activeCall->status) {
-                                $this->routing->applyProviderState($activeCall, $nextStatus, [
-                                    'duration_seconds' => $mapped['duration_seconds'],
+                                $activeCall = $this->routing->applyProviderState($activeCall, $nextStatus, [
+                                    'conversation_duration' => $mapped['conversation_duration'],
+                                    'total_duration' => $mapped['total_duration'],
                                     'failure_reason' => $mapped['failure_reason'],
                                 ]);
                             }
-                            if (! empty($mapped['recording_url']) && $activeCall->recording_status !== 'unavailable' && config('telephony.recording_enabled', false)) {
+                            if (
+                                ! empty($mapped['recording_url'])
+                                && $activeCall->recording_consent_acknowledged
+                                && $activeCall->recording_status !== 'unavailable'
+                                && config('telephony.recording_enabled', false)
+                            ) {
                                 $this->recordings->queueProviderRecording(
                                     $activeCall,
                                     'exotel',
                                     $mapped['recording_url'],
                                     $mapped['recording_sid'] ?? null,
-                                    $mapped['duration_seconds'] ?? 0
+                                    (int) ($mapped['conversation_duration'] ?? $activeCall->duration_seconds),
+                                    $activeCall->recording_consent_reference
                                 );
                             }
                         }
@@ -164,6 +171,8 @@ class CallController extends Controller
             'to_number' => ['required_without:lead_id', 'nullable', 'string', 'max:32'],
             'lead_id' => ['nullable', 'integer', 'exists:leads,id'],
             'customer_id' => ['nullable', 'integer', 'exists:customers,id'],
+            'recording_consent_acknowledged' => ['sometimes', 'boolean'],
+            'recording_consent_reference' => ['nullable', 'string', 'max:120'],
         ]);
 
         $call = $this->routing->initiateOutbound($request->user(), $validated);

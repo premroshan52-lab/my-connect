@@ -50,14 +50,46 @@ class RecordingSecurityAndQueueTest extends TestCase
         $this->assertEquals('unavailable', Call::find($res2->json('data.id'))->recording_status);
         $this->actingAs($this->employeeA)->postJson('/api/v1/calls/' . $res2->json('data.id') . '/end')->assertStatus(200);
 
-        // Customer grants consent -> recording_status = pending (eligible)
+        // General marketing consent_status=granted WITHOUT explicit recording_consent_acknowledged -> unavailable
         $customer->update(['consent_status' => 'granted']);
         $res3 = $this->actingAs($this->employeeA)->postJson('/api/v1/calls/initiate', [
             'customer_id' => $customer->id,
             'to_number' => '+919876500001',
         ]);
         $res3->assertStatus(201);
-        $this->assertEquals('pending', Call::find($res3->json('data.id'))->recording_status);
+        $this->assertEquals('unavailable', Call::find($res3->json('data.id'))->recording_status);
+        $this->actingAs($this->employeeA)->postJson('/api/v1/calls/' . $res3->json('data.id') . '/end')->assertStatus(200);
+
+        // Explicit recording_consent_acknowledged=true -> pending + consent persisted
+        $res4 = $this->actingAs($this->employeeA)->postJson('/api/v1/calls/initiate', [
+            'customer_id' => $customer->id,
+            'to_number' => '+919876500001',
+            'recording_consent_acknowledged' => true,
+            'recording_consent_reference' => 'CONSENT-REF-001',
+        ]);
+        $res4->assertStatus(201);
+        $call4 = Call::find($res4->json('data.id'));
+        $this->assertEquals('pending', $call4->recording_status);
+        $this->assertTrue($call4->recording_consent_acknowledged);
+        $this->assertEquals('CONSENT-REF-001', $call4->recording_consent_reference);
+        $this->actingAs($this->employeeA)->postJson('/api/v1/calls/' . $call4->id . '/end')->assertStatus(200);
+
+        // Direct dial without CRM customer with explicit consent
+        $res5 = $this->actingAs($this->employeeA)->postJson('/api/v1/calls/initiate', [
+            'to_number' => '+919876500099',
+            'recording_consent_acknowledged' => true,
+        ]);
+        $res5->assertStatus(201);
+        $this->assertEquals('pending', Call::find($res5->json('data.id'))->recording_status);
+        $this->actingAs($this->employeeA)->postJson('/api/v1/calls/' . $res5->json('data.id') . '/end')->assertStatus(200);
+
+        // Revoked consent customer is blocked (422)
+        $customer->update(['consent_status' => 'revoked']);
+        $this->actingAs($this->employeeA)->postJson('/api/v1/calls/initiate', [
+            'customer_id' => $customer->id,
+            'to_number' => '+919876500001',
+            'recording_consent_acknowledged' => true,
+        ])->assertStatus(422);
     }
 
     public function test_exotel_recording_webhook_queues_job_and_rejects_unapproved_urls(): void
@@ -80,6 +112,8 @@ class RecordingSecurityAndQueueTest extends TestCase
             'to_number' => '+919800055555',
             'status' => 'connected',
             'recording_status' => 'pending',
+            'recording_consent_acknowledged' => true,
+            'recording_consent_reference' => 'CONSENT-500',
             'is_simulated' => false,
         ]);
 
@@ -177,5 +211,142 @@ class RecordingSecurityAndQueueTest extends TestCase
         $this->artisan('myconnect:expire-recordings')->assertExitCode(0);
         $this->assertEquals('expired', $recording->fresh()->status);
         Storage::disk('local')->assertMissing("recordings/{$this->org->id}/{$this->branchA->id}/{$call->id}.mp3");
+    }
+
+    public function test_exotel_conversation_duration_priority_disposition_preservation_and_reconcile_job(): void
+    {
+        Queue::fake();
+        Config::set('telephony.recording_enabled', true);
+        $secret = 'test-dur-secret';
+        $this->telephonyAccount->update([
+            'provider' => 'exotel',
+            'encrypted_credentials' => [
+                'account_sid' => 'test-sid',
+                'api_key' => 'test-key',
+                'api_token' => 'test-token',
+                'webhook_secret' => $secret,
+            ],
+        ]);
+
+        // Call 320-style fixture: completed earlier with 0s, then terminal webhook brings ConversationDuration=12
+        $call = Call::create([
+            'organization_id' => $this->org->id,
+            'branch_id' => $this->branchA->id,
+            'user_id' => $this->employeeA->id,
+            'provider_call_id' => 'EXO-320-FIX',
+            'direction' => 'outbound',
+            'from_number' => '08047360200',
+            'to_number' => '+918838995828',
+            'status' => 'completed',
+            'started_at' => now()->subSeconds(30),
+            'answered_at' => now()->subSeconds(14),
+            'ended_at' => now()->subSeconds(2),
+            'duration_seconds' => 0,
+            'recording_status' => 'pending',
+            'recording_consent_acknowledged' => true,
+            'recording_consent_reference' => 'CONSENT-320',
+            'is_simulated' => false,
+        ]);
+
+        $this->postJson("/api/webhooks/exotel?token={$secret}", [
+            'CallSid' => 'EXO-320-FIX',
+            'EventId' => 'evt-320-1',
+            'EventType' => 'terminal',
+            'Status' => 'completed',
+            'ConversationDuration' => 12,
+            'Legs' => [
+                ['Status' => 'completed', 'OnCallDuration' => 20],
+                ['Status' => 'completed', 'OnCallDuration' => 12],
+            ],
+        ])->assertStatus(200);
+
+        $this->assertEquals(12, $call->fresh()->duration_seconds);
+
+        // Subsequent poll/webhook with missing/0 duration MUST NOT overwrite 12 with 0
+        $this->postJson("/api/webhooks/exotel?token={$secret}", [
+            'CallSid' => 'EXO-320-FIX',
+            'EventId' => 'evt-320-2',
+            'Status' => 'completed',
+            'Duration' => 0,
+        ])->assertStatus(200);
+        $this->assertEquals(12, $call->fresh()->duration_seconds);
+
+        // Disposition submission MUST NOT reset duration_seconds
+        $this->actingAs($this->employeeA)->postJson("/api/v1/calls/{$call->id}/disposition", [
+            'outcome' => 'interested',
+            'notes' => 'Good call',
+        ])->assertStatus(201);
+        $this->assertEquals(12, $call->fresh()->duration_seconds);
+
+        Http::fake([
+            'api.exotel.com/*/Calls/EXO-320-FIX.json' => Http::response([
+                'Call' => [
+                    'Sid' => 'EXO-320-FIX',
+                    'Status' => 'completed',
+                    'Duration' => 25,
+                    'RecordingUrl' => 'https://recordings.exotel.com/test-sid/EXO-320-FIX.mp3',
+                ],
+            ], 200),
+            'api.exotel.com/*/Calls/EXO-321-STUCK.json' => Http::response([
+                'Call' => [
+                    'Sid' => 'EXO-321-STUCK',
+                    'Status' => 'no-answer',
+                    'Duration' => 52,
+                ],
+            ], 200),
+        ]);
+
+        app()->call([new \App\Jobs\ReconcileExotelCallJob($call->id), 'handle']);
+        Queue::assertPushed(DownloadCallRecordingJob::class, 1);
+        $this->assertEquals(12, $call->fresh()->duration_seconds);
+        $this->assertEquals(25, $call->fresh()->total_duration_seconds);
+
+        // Call 321-style stuck connected call -> Exotel Call Details reports no-answer -> status=no_answer, duration=0, employee released
+        \App\Models\EmployeeStatus::updateOrCreate(
+            ['user_id' => $this->employeeA->id],
+            ['organization_id' => $this->org->id, 'branch_id' => $this->branchA->id, 'status' => 'on_call']
+        );
+        $stuckCall = Call::create([
+            'organization_id' => $this->org->id,
+            'branch_id' => $this->branchA->id,
+            'user_id' => $this->employeeA->id,
+            'provider_call_id' => 'EXO-321-STUCK',
+            'direction' => 'outbound',
+            'from_number' => '08047360200',
+            'to_number' => '+918838995829',
+            'status' => 'connected',
+            'started_at' => now()->subSeconds(60),
+            'answered_at' => now()->subSeconds(40),
+            'is_simulated' => false,
+        ]);
+
+        app()->call([new \App\Jobs\ReconcileExotelCallJob($stuckCall->id), 'handle']);
+        $this->assertEquals('no_answer', $stuckCall->fresh()->status);
+        $this->assertEquals(0, $stuckCall->fresh()->duration_seconds);
+        $this->assertEquals(52, $stuckCall->fresh()->total_duration_seconds);
+        $this->assertEquals('online', \App\Models\EmployeeStatus::where('user_id', $this->employeeA->id)->value('status'));
+
+        // Legitimate zero-duration no-answer call remains 0
+        $missedCall = Call::create([
+            'organization_id' => $this->org->id,
+            'branch_id' => $this->branchA->id,
+            'user_id' => $this->employeeA->id,
+            'provider_call_id' => 'EXO-ZERO-1',
+            'direction' => 'outbound',
+            'from_number' => '08047360200',
+            'to_number' => '+918838995829',
+            'status' => 'agent_ringing',
+            'started_at' => now()->subSeconds(20),
+            'is_simulated' => false,
+        ]);
+
+        $this->postJson("/api/webhooks/exotel?token={$secret}", [
+            'CallSid' => 'EXO-ZERO-1',
+            'EventId' => 'evt-zero-1',
+            'Status' => 'no-answer',
+            'ConversationDuration' => 0,
+        ])->assertStatus(200);
+        $this->assertEquals('no_answer', $missedCall->fresh()->status);
+        $this->assertEquals(0, $missedCall->fresh()->duration_seconds);
     }
 }

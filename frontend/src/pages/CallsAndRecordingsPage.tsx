@@ -282,7 +282,7 @@ export function CallsAndRecordingsPage() {
               }
               return (
                 <span className="text-[11px] text-muted-foreground capitalize">
-                  {recState === 'unavailable' ? '—' : recState}
+                  {recState === 'unavailable' ? 'Not recorded' : recState}
                 </span>
               )
             },

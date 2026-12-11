@@ -58,6 +58,7 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
 
   const [dialNumber, setDialNumber] = useState('')
   const [transferMode, setTransferMode] = useState(false)
+  const [recordingConsent, setRecordingConsent] = useState(false)
 
   if (!currentUser) return null
 
@@ -69,7 +70,10 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
 
   const handleDialSubmit = () => {
     if (!dialNumber.trim()) return
-    startOutboundCall({ phone: dialNumber.trim() })
+    startOutboundCall({
+      phone: dialNumber.trim(),
+      recordingConsentAcknowledged: recordingConsent,
+    })
     setDialNumber('')
   }
 
@@ -420,6 +424,16 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
                     ))}
                   </div>
 
+                  <label className="flex cursor-pointer items-center gap-2 rounded-xl border bg-surface-muted/40 px-3 py-2 text-[11px] text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={recordingConsent}
+                      onChange={(e) => setRecordingConsent(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded accent-primary"
+                    />
+                    <span>Recording notice &amp; consent obtained (enable recording)</span>
+                  </label>
+
                   <button
                     type="button"
                     disabled={!dialNumber.trim() || callingBlocked}
@@ -446,6 +460,7 @@ export function FloatingSoftphone({ expanded, onExpandedChange }: FloatingSoftph
                               customerName: lead.name,
                               company: lead.company,
                               leadId: lead.id,
+                              recordingConsentAcknowledged: recordingConsent,
                             })
                           }
                           className="flex w-full items-center justify-between rounded-xl border bg-surface px-3 py-2 text-left transition-colors hover:border-primary/40 hover:bg-surface-muted/50"

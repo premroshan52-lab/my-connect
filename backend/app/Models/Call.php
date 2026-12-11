@@ -29,7 +29,11 @@ class Call extends Model
         'answered_at',
         'ended_at',
         'duration_seconds',
+        'total_duration_seconds',
         'recording_status',
+        'recording_consent_acknowledged',
+        'recording_consent_reference',
+        'recording_consented_at',
         'failure_reason',
         'is_simulated',
     ];
@@ -40,7 +44,10 @@ class Call extends Model
             'started_at' => 'datetime',
             'answered_at' => 'datetime',
             'ended_at' => 'datetime',
+            'recording_consented_at' => 'datetime',
             'duration_seconds' => 'integer',
+            'total_duration_seconds' => 'integer',
+            'recording_consent_acknowledged' => 'boolean',
             'is_simulated' => 'boolean',
         ];
     }

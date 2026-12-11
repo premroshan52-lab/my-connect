@@ -103,6 +103,7 @@ interface AppStoreContextValue extends AppStoreState {
     customerName?: string
     company?: string
     leadId?: string
+    recordingConsentAcknowledged?: boolean
   }) => Promise<void>
   triggerSimulatedIncomingCall: () => Promise<void>
   answerIncomingCall: () => Promise<void>
@@ -816,7 +817,13 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   )
 
   const startOutboundCall = useCallback(
-    async (payload: { phone: string; customerName?: string; company?: string; leadId?: string }) => {
+    async (payload: {
+      phone: string
+      customerName?: string
+      company?: string
+      leadId?: string
+      recordingConsentAcknowledged?: boolean
+    }) => {
       if (!currentUser) return
       if (activeCall) {
         toast.warning('A call is already in progress.')
@@ -826,6 +833,10 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         const created = await callService.initiate({
           to_number: payload.phone,
           lead_id: payload.leadId ? Number(payload.leadId) : undefined,
+          recording_consent_acknowledged: payload.recordingConsentAcknowledged,
+          recording_consent_reference: payload.recordingConsentAcknowledged
+            ? `AGENT-CONSENT-${Date.now()}`
+            : undefined,
         })
         setPendingDispositionCall(null)
         setActiveCall({

@@ -57,6 +57,8 @@ export const callService = {
     to_number?: string
     lead_id?: number
     customer_id?: number
+    recording_consent_acknowledged?: boolean
+    recording_consent_reference?: string
   }): Promise<CallRecord> {
     const { data } = await apiClient.post<ApiEnvelope<CallRecord>>('/calls/initiate', payload)
     return unwrapData(data)
